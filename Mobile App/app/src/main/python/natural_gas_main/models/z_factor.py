@@ -1,4 +1,4 @@
-"""
+﻿"""
 Standing-Katz style Z-factor estimators.
 
 The ANN weights and DAK coefficients are adapted from the MIT licensed
@@ -39,45 +39,8 @@ class ZFactorEstimate:
     warning: Optional[str] = None
 
 
-CRITICAL_PROPS_FALLBACK = {
-    "Methane": (190.564, 4.5992e6, 0.016043),
-    "Ethane": (305.32, 4.872e6, 0.030070),
-    "n-Propane": (369.83, 4.2502e6, 0.044096),
-    "Propane": (369.83, 4.2502e6, 0.044096),
-    "n-Butane": (425.12, 3.796e6, 0.058122),
-    "IsoButane": (407.82, 3.640e6, 0.058122),
-    "Isobutane": (407.82, 3.640e6, 0.058122),
-    "n-Pentane": (469.7, 3.370e6, 0.072149),
-    "Isopentane": (460.35, 3.378e6, 0.072149),
-    "Neopentane": (433.78, 3.196e6, 0.072149),
-    "n-Hexane": (507.6, 3.025e6, 0.086175),
-    "Isohexane": (497.9, 3.040e6, 0.086175),
-    "n-Heptane": (540.2, 2.740e6, 0.10020),
-    "n-Octane": (568.7, 2.490e6, 0.11423),
-    "n-Nonane": (594.6, 2.290e6, 0.12826),
-    "n-Decane": (617.7, 2.120e6, 0.14229),
-    "n-Undecane": (639.0, 1.980e6, 0.15632),
-    "n-Dodecane": (658.0, 1.820e6, 0.17034),
-    "Nitrogen": (126.192, 3.3958e6, 0.028013),
-    "CarbonDioxide": (304.128, 7.3773e6, 0.04401),
-    "HydrogenSulfide": (373.1, 9.00e6, 0.03408),
-    "Water": (647.096, 22.064e6, 0.018015),
-    "Hydrogen": (32.938, 1.2858e6, 0.002016),
-    "Oxygen": (154.581, 5.043e6, 0.031999),
-    "Helium": (5.195, 0.2275e6, 0.004003),
-    "Argon": (150.687, 4.863e6, 0.039948),
-    "CarbonMonoxide": (132.85, 3.4935e6, 0.02801),
-    "Ethylene": (282.35, 5.0418e6, 0.02805),
-    "Propylene": (365.21, 4.620e6, 0.04208),
-    "Air": (132.63, 3.786e6, 0.02897),
-    "Methanol": (512.6, 8.09e6, 0.03204),
-}
-
 class StandingKatzZFactor:
     """ANN10/ANN5/DAK Z estimators based on pseudo-reduced properties."""
-
-    # Cache for pure-component critical properties (name -> (Tcrit, pcrit, M))
-    _props_cache: Dict[str, tuple] = {}
 
     PPR_MIN = 0.0
     PPR_MAX = 30.0
@@ -86,7 +49,8 @@ class StandingKatzZFactor:
     Z_MIN = 0.25194
     Z_MAX = 2.66
     DAK_TOLERANCE = 1e-4
-    DAK_MAX_ITERATIONS = 20
+    DAK_MAX_ITERATIONS = 50
+    DAK_RELAXATION = 0.5
 
     WB1_5 = [
         [-1.5949, 7.9284, 7.2925],
@@ -132,6 +96,7 @@ class StandingKatzZFactor:
 
     def __init__(self, coolprop_module: Any):
         self.cp = coolprop_module
+        self._props_cache: Dict[str, tuple] = {}
 
     def pseudo_critical(self, mixture: GasMixture) -> PseudoCriticalProperties:
         """Calculate Kay-rule pseudo-critical properties.
@@ -140,36 +105,35 @@ class StandingKatzZFactor:
         are present in the mixture.
         """
         mole_fractions = self._mole_fractions(mixture)
+        # Normalize raw user names (e.g. "H2S", "CO2", "Metan") to standard
+        # CoolProp names so acid-gas lookups below work for any input alias.
+        # Aliases that map to the same CoolProp name are merged.
+        std_fractions: Dict[str, float] = {}
+        for name, x in mole_fractions.items():
+            key = GasMixture._format_gas_name_for_coolprop(name)
+            std_fractions[key] = std_fractions.get(key, 0.0) + x
+
         tpc = 0.0
         ppc = 0.0
         molar_mass = 0.0
 
-        for name, x in mole_fractions.items():
-            cp_name = GasMixture._format_gas_name_for_coolprop(name)
+        for cp_name, x in std_fractions.items():
             if cp_name not in self._props_cache:
-                if self.cp is not None:
-                    self._props_cache[cp_name] = (
-                        self.cp.PropsSI("Tcrit", cp_name),
-                        self.cp.PropsSI("pcrit", cp_name),
-                        self.cp.PropsSI("M", cp_name),
-                    )
-                else:
-                    # Fallback database when CoolProp is not available
-                    if cp_name in CRITICAL_PROPS_FALLBACK:
-                        self._props_cache[cp_name] = CRITICAL_PROPS_FALLBACK[cp_name]
-                    else:
-                        raise ValueError(f"Bileşen '{cp_name}' için kritik özellikler veri tabanında bulunamadı.")
+                self._props_cache[cp_name] = (
+                    self.cp.PropsSI("Tcrit", cp_name),
+                    self.cp.PropsSI("pcrit", cp_name),
+                    self.cp.PropsSI("M", cp_name),
+                )
             tc, pc, mw = self._props_cache[cp_name]
             tpc += x * tc
             ppc += x * pc
             molar_mass += x * mw
 
-
         if tpc <= 0 or ppc <= 0 or molar_mass <= 0:
             raise ValueError("Pseudo-critical properties could not be calculated")
 
-        y_h2s = mole_fractions.get("HydrogenSulfide", 0.0) + mole_fractions.get("Hidrojen Sülfür", 0.0)
-        y_co2 = mole_fractions.get("CarbonDioxide", 0.0) + mole_fractions.get("Karbondioksit", 0.0)
+        y_h2s = std_fractions.get("HydrogenSulfide", 0.0)
+        y_co2 = std_fractions.get("CarbonDioxide", 0.0)
         total_acid = y_h2s + y_co2
 
         if total_acid > 0.01:
@@ -316,29 +280,66 @@ class StandingKatzZFactor:
         a6, a7, a8, a9 = 0.5475, -0.7361, 0.1844, 0.1056
         a10, a11 = 0.6134, 0.721
 
-        z_new = 1.0
-        density = self._reduced_density(ppr, tpr, z_new)
+        # Precompute Tpr-only terms used repeatedly.
+        inv_tpr = 1.0 / tpr
+        a1_t = a1 + a2 * inv_tpr + a3 / tpr**3 + a4 / tpr**4 + a5 / tpr**5
+        a2_t = a6 + a7 * inv_tpr + a8 / tpr**2
+        a9_t = a9 * (a7 * inv_tpr + a8 / tpr**2)
+        exp_pre = a10 / tpr**3
+
+        # Newton-Raphson on f(Z) = Z - g(rho(Z)) with the DAK polynomial.
+        # Fixed-point iteration oscillates near the critical region
+        # (Tpr ~1.05–1.2, Ppr > 1.5); Newton + 0.5 damping converges robustly.
+        z = 1.0
+        converged = False
         for _ in range(self.DAK_MAX_ITERATIONS):
-            z_old = z_new
-            z_new = (
+            rho = self._reduced_density(ppr, tpr, z)
+            exp_term = math.exp(-a11 * rho * rho)
+
+            g = (
                 1
-                + (a1 + a2 / tpr + a3 / tpr**3 + a4 / tpr**4 + a5 / tpr**5) * density
-                + (a6 + a7 / tpr + a8 / tpr**2) * density**2
-                - a9 * (a7 / tpr + a8 / tpr**2) * density**5
-                + a10 * (1 + a11 * density**2) * density**2 / tpr**3 * math.exp(-a11 * density**2)
+                + a1_t * rho
+                + a2_t * rho * rho
+                - a9_t * rho ** 5
+                + exp_pre * (1 + a11 * rho * rho) * rho * rho * exp_term
             )
-            density = self._reduced_density(ppr, tpr, z_new)
-            if abs(z_new - z_old) < self.DAK_TOLERANCE:
+            f = z - g
+
+            dg_drho = (
+                a1_t
+                + 2 * a2_t * rho
+                - 5 * a9_t * rho ** 4
+                + (2 * exp_pre * rho * exp_term) * (1 + a11 * rho * rho - a11 ** 2 * rho ** 4)
+            )
+            drho_dz = -rho / z if z != 0.0 else 0.0
+            df_dz = 1.0 - dg_drho * drho_dz
+
+            if abs(df_dz) < 1e-12:
+                # Singular Jacobian; perturb and retry once to escape a saddle.
+                z += 0.01
+                continue
+
+            z_new = z - self.DAK_RELAXATION * f / df_dz
+            if not math.isfinite(z_new) or z_new <= 0:
+                raise ValueError(
+                    f"DAK Newton iteration produced non-physical Z "
+                    f"(z_new={z_new:.4f}) at Ppr={ppr:.2f}, Tpr={tpr:.2f}"
+                )
+
+            if abs(z_new - z) < self.DAK_TOLERANCE:
+                z = z_new
+                converged = True
                 break
-        else:
-            import logging
-            logging.getLogger(__name__).warning(
+            z = z_new
+
+        if not converged:
+            raise ValueError(
                 f"DAK did not converge after {self.DAK_MAX_ITERATIONS} iterations. "
-                f"Last Z={z_new:.4f}, Ppr={ppr:.2f}, Tpr={tpr:.2f}"
+                f"Last Z={z:.4f}, Ppr={ppr:.2f}, Tpr={tpr:.2f}"
             )
-        if not math.isfinite(z_new) or z_new <= 0:
+        if not math.isfinite(z) or z <= 0:
             raise ValueError("DAK did not converge to a physical Z value")
-        return z_new
+        return z
 
     def _ann(self, ppr: float, tpr: float, wb1: list, wb2: list, wb3: list) -> float:
         ppr_n = 2.0 / (self.PPR_MAX - self.PPR_MIN) * (ppr - self.PPR_MIN) - 1.0
@@ -354,22 +355,9 @@ class StandingKatzZFactor:
         return (z_n + 1) * (self.Z_MAX - self.Z_MIN) / 2 + self.Z_MIN
 
     def _mole_fractions(self, mixture: GasMixture) -> Dict[str, float]:
-        if mixture.fraction_type == "molar":
-            total = sum(component.to_decimal() for component in mixture.components)
-            return {component.name: component.to_decimal() / total for component in mixture.components}
-
-        mole_amounts = {}
-        total_moles = 0.0
-        for component in mixture.components:
-            cp_name = GasMixture._format_gas_name_for_coolprop(component.name)
-            mw = self.cp.PropsSI("M", cp_name)
-            moles = component.to_decimal() / mw
-            mole_amounts[component.name] = moles
-            total_moles += moles
-
-        if total_moles <= 0:
-            raise ValueError("Mass fractions could not be converted to mole fractions")
-        return {name: moles / total_moles for name, moles in mole_amounts.items()}
+        return mixture.to_molar_fractions(
+            molar_mass_fn=lambda cp_name: self.cp.PropsSI("M", cp_name)
+        )
 
     @staticmethod
     def _log_sig(value: float) -> float:

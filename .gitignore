@@ -52,6 +52,9 @@ Thumbs.db
 reports/
 user_preferences.json
 archive/
+*.ngp
+!tests/fixtures/*.ngp
+TODO_*.md
 
 # Coverage
 coverage.xml
@@ -65,6 +68,8 @@ Natural Gas Prop Main/
 *.log.*
 dist_debug/
 dist_debug2/
+build_debug/
+build_debug2/
 
 # Mobile App Exclusions
 Mobile App/jdk/

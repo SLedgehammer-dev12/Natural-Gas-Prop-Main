@@ -1,9 +1,26 @@
+import hashlib
 import os
 import urllib.request
 import zipfile
 import subprocess
 import shutil
 import sys
+
+PYTHON_EMBED_URL = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
+PYTHON_EMBED_SHA256 = "009d6bf7e3b2ddca3d784fa09f90fe54336d5b60f0e0f305c37f400bf83cfd3b"
+
+
+def _verify_sha256(file_path: str, expected_hex: str) -> None:
+    h = hashlib.sha256()
+    with open(file_path, "rb") as f:
+        for chunk in iter(lambda: f.read(65536), b""):
+            h.update(chunk)
+    actual = h.hexdigest()
+    if actual.lower() != expected_hex.lower():
+        raise RuntimeError(
+            f"SHA-256 mismatch for {file_path}: expected {expected_hex}, got {actual}"
+        )
+
 
 def build_portable():
     print("=== Natural Gas Prop - Portable Windows Build System ===")
@@ -21,11 +38,11 @@ def build_portable():
     os.makedirs(python_dir, exist_ok=True)
     
     # 3. Download official Python Embeddable package (Python 3.11.9, 64-bit)
-    embed_url = "https://www.python.org/ftp/python/3.11.9/python-3.11.9-embed-amd64.zip"
     zip_path = os.path.join(dist_dir, "python-embed.zip")
     
-    print(f"Downloading Python embeddable package from: {embed_url}")
-    urllib.request.urlretrieve(embed_url, zip_path)
+    print(f"Downloading Python embeddable package from: {PYTHON_EMBED_URL}")
+    urllib.request.urlretrieve(PYTHON_EMBED_URL, zip_path)
+    _verify_sha256(zip_path, PYTHON_EMBED_SHA256)
     
     print("Extracting Python embeddable package...")
     with zipfile.ZipFile(zip_path, 'r') as zip_ref:
@@ -45,6 +62,7 @@ import site
         f.write(pth_content)
         
     # 5. Bootstrap pip inside the embedded environment
+    # shortcut: bootstrap.pypa.io/get-pip.py rotates upstream; pin a commit hash if strict pinning is needed.
     pip_url = "https://bootstrap.pypa.io/get-pip.py"
     get_pip_path = os.path.join(python_dir, "get-pip.py")
     print(f"Downloading get-pip.py from: {pip_url}")
@@ -55,19 +73,13 @@ import site
     subprocess.run([python_exe, get_pip_path, "--no-warn-script-location"], check=True)
     os.remove(get_pip_path)
     
-    # 6. Install application dependencies
-    dependencies = [
-        "CoolProp>=7.2.0",
-        "pydantic>=2.0.0",
-        "customtkinter>=5.2.2",
-        "matplotlib>=3.10.0",
-        "fpdf2>=2.8.0",
-        "pyaga8>=0.1.16",
-        "packaging>=21.0"
-    ]
-    print("Installing application dependencies via pip...")
-    # Run pip install inside the embedded environment
-    subprocess.run([python_exe, "-m", "pip", "install", "--no-cache-dir"] + dependencies, check=True)
+    # 6. Install application dependencies from requirements.txt
+    req_file = os.path.join(root_dir, "requirements.txt")
+    print(f"Installing application dependencies from {req_file}...")
+    subprocess.run(
+        [python_exe, "-m", "pip", "install", "--no-cache-dir", "-r", req_file],
+        check=True,
+    )
     
     # 7. Copy application source files
     print("Copying application source files...")

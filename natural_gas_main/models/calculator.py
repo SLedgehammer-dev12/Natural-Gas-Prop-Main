@@ -4,12 +4,13 @@ Thermodynamic calculator module.
 Provides the core calculation engine using CoolProp, independent of UI.
 """
 
-from typing import Optional, Tuple, List, Dict
+from typing import Any, Optional, Tuple, List, Dict
 from functools import lru_cache
 import logging
 import math
 import os
-from concurrent.futures import ThreadPoolExecutor
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 from natural_gas_main.config.settings import config
@@ -50,11 +51,12 @@ from natural_gas_main.models.neqsim_calculator import (
     get_neqsim_hydrate_temperature,
 )
 
-CP = None
+CP: Any = None
 COOLPROP_AVAILABLE = False
 
 try:
-    import CoolProp.CoolProp as CP
+    import CoolProp.CoolProp as _cp
+    CP = _cp
     COOLPROP_AVAILABLE = True
     CP.set_debug_level(0)
     logging.info("CoolProp başarıyla yüklendi")
@@ -95,6 +97,8 @@ class ThermoCalculator:
         try:
             val = CP.PropsSI('D', 'T', temperature_k, 'P', pressure_pa, 'Air')
             if val is not None and math.isfinite(val) and val > 0:
+                if len(self._air_density_cache) >= 128:
+                    self._air_density_cache.pop(next(iter(self._air_density_cache)))
                 self._air_density_cache[key] = val
                 return val
             self.logger.debug(
@@ -230,6 +234,8 @@ class ThermoCalculator:
         neqsim_broken = False
         
         for backend in backends:
+            if neqsim_broken and backend.startswith("neqsim-"):
+                continue
             try:
                 self.logger.info(f"Trying backend: {backend}")
                 result = self._calculate_with_backend(
@@ -243,13 +249,6 @@ class ThermoCalculator:
                     standard_name
                 )
                 used_backend = backend
-                result.z_factor_comparison = self._calculate_z_factor_comparison(
-                    mixture,
-                    temperature_k,
-                    pressure_pa,
-                    main_actual=result.actual,
-                    main_backend=backend,
-                )
                 self.logger.info(f"Successfully calculated with {backend}")
                 break
                 
@@ -269,8 +268,6 @@ class ThermoCalculator:
                             self.logger.warning(
                                 "NeqSim JVM/sınıf hatası — kalan NeqSim arka uçları atlanıyor."
                             )
-                if neqsim_broken and backend.startswith("neqsim-"):
-                    continue
                 continue
         if result is None:
             result = self._calculate_z_only_fallback(
@@ -443,8 +440,8 @@ class ThermoCalculator:
         # Helper to get pseudo criticals for valid flag
         try:
             pseudo = self.z_factor_estimator.pseudo_critical(mixture)
-            ppr = pressure_pa / pseudo.pc_pa
-            tpr = temperature_k / pseudo.tc_k
+            ppr = pressure_pa / pseudo.pressure_pa
+            tpr = temperature_k / pseudo.temperature_k
         except (ValueError, ZeroDivisionError, AttributeError):
             ppr, tpr = float('nan'), float('nan')
             self.logger.debug("Pseudo-critical properties could not be calculated")
@@ -559,16 +556,19 @@ class ThermoCalculator:
         by_method: Dict[str, ZFactorComparison] = {}
         max_workers = min(5, (os.cpu_count() or 4))
         z_timeout = config.Z_COMPARISON_TIMEOUT_S
-        with ThreadPoolExecutor(max_workers=max_workers) as executor:
-            future_to_method: Dict[object, str] = {}
+        deadline = time.monotonic() + z_timeout
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            future_to_method: Dict[Future[Optional[ZFactorComparison]], str] = {}
             for method in parallel_methods:
                 if method in ("GERG-2008", "AGA8-Detail"):
                     future_to_method[executor.submit(_build_aga8, method)] = method
                 else:
                     future_to_method[executor.submit(_build_coolprop, method)] = method
             for future, method in future_to_method.items():
+                remaining = max(0.0, deadline - time.monotonic())
                 try:
-                    comp = future.result(timeout=z_timeout)
+                    comp = future.result(timeout=remaining)
                 except FuturesTimeoutError:
                     self.logger.warning(
                         f"Z comparison backend '{method}' timed out "
@@ -580,6 +580,8 @@ class ThermoCalculator:
                     continue
                 if comp is not None:
                     by_method[comp.method] = comp
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
         for method in parallel_methods:
             if method in by_method:
                 comparisons.append(by_method[method])
@@ -614,12 +616,12 @@ class ThermoCalculator:
                 ),
                 None
             )
-            if ann10 is None:
+            if ann10 is None or ann10.z_factor is None:
                 self.logger.warning("Standing-Katz ANN10 fallback unavailable or outside validity range")
                 return None
 
             pseudo = self.z_factor_estimator.pseudo_critical(mixture)
-            z_actual = ann10.z_factor
+            z_actual = float(ann10.z_factor)
             density = self._density_from_z(pressure_pa, temperature_k, pseudo.molar_mass_kg_mol, z_actual)
 
             # Standard conditions – only need ANN10 Z; skip full comparison
@@ -634,7 +636,7 @@ class ThermoCalculator:
                 ),
                 None
             )
-            z_std = std_ann10.z_factor if std_ann10 is not None else 1.0
+            z_std = float(std_ann10.z_factor) if (std_ann10 is not None and std_ann10.z_factor is not None) else 1.0
             rho_std = self._density_from_z(standard_P, standard_T, pseudo.molar_mass_kg_mol, z_std)
 
             rho_air = self._air_density(standard_P, standard_T)
@@ -664,13 +666,14 @@ class ThermoCalculator:
 
             heating_results = None
             try:
-                hhv_mass, lhv_mass = self._calculate_heating_values_reference(mixture)
+                hhv_mass, lhv_mass, missing = self._calculate_heating_values_reference(mixture)
                 heating_results = self._package_heating_values(
                     hhv_mass,
                     lhv_mass,
                     rho_std,
                     sg,
-                    "Referans veri tabanı"
+                    "Referans veri tabanı",
+                    missing=missing,
                 )
             except Exception as e:
                 self.logger.info(f"Heating values unavailable in Z-only fallback: {e}")
@@ -1041,7 +1044,7 @@ class ThermoCalculator:
         temperature_k: float,
         pressure_pa: float,
         backend: str
-    ) -> 'CP.AbstractState':
+    ) -> Any:
         """
         Create and update CoolProp state.
         
@@ -1081,7 +1084,7 @@ class ThermoCalculator:
             
     def _calculate_phase_envelope(
         self,
-        state: 'CP.AbstractState',
+        state: Any,
         backend: str,
         mixture: Optional[GasMixture] = None
     ) -> Optional[PhaseEnvelopeData]:
@@ -1116,7 +1119,8 @@ class ThermoCalculator:
                 return state.get_phase_envelope_data()
 
             pe_timeout = config.PHASE_ENVELOPE_TIMEOUT_S
-            with ThreadPoolExecutor(max_workers=1) as pe_executor:
+            pe_executor = ThreadPoolExecutor(max_workers=1)
+            try:
                 try:
                     pe_data = pe_executor.submit(_build_blocking).result(
                         timeout=pe_timeout
@@ -1127,6 +1131,8 @@ class ThermoCalculator:
                         f"with {backend}; continuing without envelope."
                     )
                     return None
+            finally:
+                pe_executor.shutdown(wait=False, cancel_futures=True)
 
             # Extract the actual data arrays
             T_array = list(pe_data.T)
@@ -1349,13 +1355,18 @@ class ThermoCalculator:
         # Stage 0: NeqSim ISO 6976 (for NeqSim backends or generally)
         if NEQSIM_AVAILABLE:
             try:
-                iso_data = get_neqsim_iso6976(mixture, T_ref)
+                iso_data = get_neqsim_iso6976(mixture, T_ref, pressure_bara=P_ref / 1e5)
                 if iso_data is not None and iso_data.get("gcv_kj_m3", 0) > 0:
                     hhv_vol = iso_data["gcv_kj_m3"] / 1000.0
                     lhv_vol = iso_data["lcv_kj_m3"] / 1000.0
-                    wobbe = iso_data.get("wobbe_kj_m3", 0) / 1000.0
-                    hhv_mass = hhv_vol / rho_std if rho_std > 0 else 0.0
-                    lhv_mass = lhv_vol / rho_std if rho_std > 0 else 0.0
+                    iso_rho = iso_data.get("density_real")
+                    denom_rho = (
+                        iso_rho
+                        if iso_rho is not None and math.isfinite(iso_rho) and iso_rho > 0
+                        else rho_std
+                    )
+                    hhv_mass = hhv_vol / denom_rho if denom_rho > 0 else 0.0
+                    lhv_mass = lhv_vol / denom_rho if denom_rho > 0 else 0.0
                     if hhv_mass > 0 and lhv_mass > 0:
                         self.logger.info("Using NeqSim ISO 6976 heating values")
                         return self._package_heating_values(
@@ -1413,16 +1424,16 @@ class ThermoCalculator:
         # Try Stage 2.5: ISO 6976:2016 stoichiometric method
         try:
             if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
-                hhv_mass, lhv_mass = calculate_iso6976_heating_values(
+                iso_hhv, iso_lhv = calculate_iso6976_heating_values(
                     mixture,
                     GasMixture._format_gas_name_for_coolprop,
                     T_ref
                 )
-                if hhv_mass is not None and lhv_mass is not None and hhv_mass > 0:
+                if iso_hhv is not None and iso_lhv is not None and iso_hhv > 0:
                     self.logger.info("Using ISO 6976:2016 standard heating values")
                     return self._package_heating_values(
-                        hhv_mass,
-                        lhv_mass,
+                        iso_hhv,
+                        iso_lhv,
                         rho_std,
                         sg,
                         "ISO 6976:2016"
@@ -1717,8 +1728,7 @@ class ThermoCalculator:
         else:
             norm_backends = [backend, "SRK", "PR", "HEOS"]
 
-        seen = set()
-        norm_backends = [b for b in norm_backends if not (b in seen or seen.add(b))]
+        norm_backends = list(dict.fromkeys(norm_backends))
 
         last_err: Optional[Exception] = None
         for norm_backend in norm_backends:

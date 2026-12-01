@@ -233,23 +233,12 @@ class TestNeqSimCalculateWithMocks:
                 with pytest.raises(ValueError, match="desteklemiyor"):
                     calculate_neqsim(simple_mixture, 300, 1e5, "neqsim-gerg2008")
 
-    def test_non_reference_eos_handles_unknown_component_gracefully(self, simple_mixture):
-        """Non-reference EOS should warn but continue when a component fails."""
+    def test_non_reference_eos_rejects_unknown_effective_component(self, simple_mixture):
+        """Non-reference EOS should raise ValueError when a positive-fraction component fails."""
         with patch("natural_gas_main.models.neqsim_calculator.NEQSIM_AVAILABLE", True):
             with patch("natural_gas_main.models.neqsim_calculator._jneqsim") as mock_jneqsim:
-                mock_phase = MagicMock()
-                mock_phase.getDensity.return_value = 20.0
-                mock_phase.getMolarMass.return_value = 0.016
-                mock_phase.getZ.return_value = 0.95
-                mock_phase.getEnthalpy.return_value = -500.0
-                mock_phase.getEntropy.return_value = 3.0
-                mock_phase.getCp.return_value = 2.2
-                mock_phase.getCv.return_value = 1.6
-
                 mock_fluid = MagicMock()
-                mock_fluid.getPhase.return_value = mock_phase
-                mock_fluid.getZ.return_value = 0.95
-                # First component fails, second works
+                # First effective component fails
                 mock_fluid.addComponent.side_effect = [Exception("Bad"), None]
 
                 mock_system_cls = MagicMock(return_value=mock_fluid)
@@ -257,8 +246,8 @@ class TestNeqSimCalculateWithMocks:
                 mock_jneqsim.thermodynamicoperations.ThermodynamicOperations = MagicMock()
 
                 from natural_gas_main.models.neqsim_calculator import calculate_neqsim
-                actual, transport = calculate_neqsim(simple_mixture, 300, 1e5, "neqsim-srk")
-                assert actual.compressibility_factor == 0.95
+                with pytest.raises(ValueError, match="desteklemiyor"):
+                    calculate_neqsim(simple_mixture, 300, 1e5, "neqsim-srk")
 
     def test_fluid_z_nan_falls_back_to_phase_z(self, simple_mixture):
         """When fluid.getZ returns NaN, should fall back to phase.getZ."""

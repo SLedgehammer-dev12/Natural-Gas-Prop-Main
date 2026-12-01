@@ -15,13 +15,13 @@ import math
 import os
 import shutil
 import sys as _sys
-from typing import Dict, Optional, Tuple
+from typing import Any, Dict, Optional, Tuple
 
 from natural_gas_main.models.calculation_result import ActualConditionResults, TransportProperties
 from natural_gas_main.core.exceptions import BackendNotAvailableError
 
 NEQSIM_AVAILABLE = False
-_jneqsim = None
+_jneqsim: Any = None
 
 
 def _detect_java_home() -> Optional[str]:
@@ -78,8 +78,9 @@ try:
     from neqsim import jneqsim as _jneqsim
 
     if getattr(_sys, 'frozen', False):
-        _jar_dir = os.path.join(_sys._MEIPASS, "neqsim", "lib")
-        if os.path.isdir(_jar_dir):
+        _meipass = getattr(_sys, "_MEIPASS", None)
+        _jar_dir = os.path.join(_meipass, "neqsim", "lib") if _meipass else ""
+        if _jar_dir and os.path.isdir(_jar_dir):
             import jpype as _jp
             for _f in sorted(os.listdir(_jar_dir)):
                 if _f.endswith('.jar'):
@@ -331,10 +332,10 @@ def calculate_neqsim(
     try:
         fluid = eos_cls(temperature_k, pressure_pa / 1e5)
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, fraction_decimal in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            fraction_decimal = comp.fraction / 100.0
             try:
                 fluid.addComponent(neqsim_name, fraction_decimal)
             except Exception as exc:
@@ -345,6 +346,9 @@ def calculate_neqsim(
                     raise ValueError(
                         f"Referans EOS '{method}' '{neqsim_name}' desteklemiyor."
                     )
+                raise ValueError(
+                    f"NeqSim '{method}' '{neqsim_name}' bileşenini desteklemiyor: {exc}"
+                ) from exc
 
         if mixing_rule is not None and mixing_rule != "no":
             try:
@@ -435,7 +439,10 @@ def calculate_neqsim(
             logger.debug(f"thermal conductivity extraction failed: {exc}")
 
         try:
-            jt = float(phase.getJouleThomsonCoefficient())
+            try:
+                jt = float(phase.getJouleThomsonCoefficient("K/Pa"))
+            except TypeError:
+                jt = float(phase.getJouleThomsonCoefficient()) / 1e5
             transport.joule_thomson_coefficient = jt
         except Exception as exc:
             logger.debug(f"Joule-Thomson extraction failed: {exc}")
@@ -482,13 +489,18 @@ def calculate_neqsim(
         raise RuntimeError(f"NeqSim {method} başarısız: {e}")
 
 
-def get_neqsim_iso6976(mixture, temperature_ref_k: float = 288.15) -> Optional[Dict[str, float]]:
+def get_neqsim_iso6976(
+    mixture,
+    temperature_ref_k: float = 288.15,
+    pressure_bara: float = 1.01325,
+) -> Optional[Dict[str, float]]:
     """
     Calculate ISO 6976 gas quality parameters using NeqSim.
 
     Args:
         mixture: GasMixture instance.
         temperature_ref_k: Reference temperature in Kelvin (default 288.15 = 15C).
+        pressure_bara: Reference pressure in bara (default 1.01325).
 
     Returns:
         Dict with keys: gcv_kj_m3, lcv_kj_m3, wobbe_kj_m3, relative_density,
@@ -504,12 +516,13 @@ def get_neqsim_iso6976(mixture, temperature_ref_k: float = 288.15) -> Optional[D
 
         nqf = nqfluid("gerg-2008")
         nqf.setTemperature(temperature_ref_k - 273.15, "C")
-        nqf.setPressure(1.01325, "bara")
+        nqf.setPressure(pressure_bara, "bara")
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, frac_dec in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            nqf.addComponent(neqsim_name, comp.fraction, "mol/sec")
+            nqf.addComponent(neqsim_name, frac_dec * 100.0, "mol/sec")
 
         nqTPflash(nqf)
 
@@ -566,10 +579,11 @@ def get_neqsim_hydrate_temperature(
     try:
         fluid = _jneqsim.thermo.system.SystemSrkCPAstatoil(temperature_k, pressure_pa / 1e5)
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, frac_dec in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            fluid.addComponent(neqsim_name, comp.fraction / 100.0)
+            fluid.addComponent(neqsim_name, frac_dec)
 
         fluid.setMixingRule(10)
         fluid.setMultiPhaseCheck(True)

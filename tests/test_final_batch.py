@@ -96,12 +96,16 @@ class TestUpdaterUrlValidation:
     def test_github_url_passes(self):
         from natural_gas_main.utils.updater import UpdateChecker
         checker = UpdateChecker()
-        assert checker._validate_url("https://github.com/owner/repo") is True
+        assert checker._validate_url(
+            "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases"
+        ) is True
 
     def test_github_www_url_passes(self):
         from natural_gas_main.utils.updater import UpdateChecker
         checker = UpdateChecker()
-        assert checker._validate_url("https://www.github.com/owner/repo") is True
+        assert checker._validate_url(
+            "https://www.github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases"
+        ) is True
 
     def test_evilsite_url_blocked(self):
         from natural_gas_main.utils.updater import UpdateChecker

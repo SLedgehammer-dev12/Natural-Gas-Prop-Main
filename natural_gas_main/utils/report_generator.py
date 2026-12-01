@@ -5,12 +5,15 @@ Generates formatted text reports from calculation results with detailed logging.
 """
 
 from datetime import datetime
-from typing import Dict, Any, List, Tuple, Optional
+from typing import TYPE_CHECKING, Dict, Any, List, Tuple, Optional
 from pathlib import Path
 import logging
 import os
 import tempfile
 from natural_gas_main.config.settings import config
+
+if TYPE_CHECKING:
+    from fpdf import FPDF
 class ReportGenerator:
     """Generates formatted text reports from calculation results."""
 
@@ -111,14 +114,42 @@ class ReportGenerator:
         for family, regular, bold, italic in font_sets:
             if not regular or not os.path.exists(regular):
                 continue
-            pdf.add_font(family, "", regular)
-            pdf.add_font(family, "B", bold if bold and os.path.exists(bold) else regular)
-            pdf.add_font(family, "I", italic if italic and os.path.exists(italic) else regular)
-            return family
+            try:
+                pdf.add_font(family, "", regular)
+                pdf.add_font(family, "B", bold if bold and os.path.exists(bold) else regular)
+                pdf.add_font(family, "I", italic if italic and os.path.exists(italic) else regular)
+                return family
+            except Exception as exc:
+                logging.debug(f"Could not register PDF font {family} ({regular}): {exc}")
+                continue
 
         raise RuntimeError(
             "PDF raporu için Unicode font bulunamadı. Android Roboto/NotoSans veya DejaVu Sans, Windows Arial/Segoe UI fontları gerekli."
         )
+
+    @staticmethod
+    def _sanitize_spreadsheet_cell(value: Any) -> Any:
+        """Neutralize spreadsheet formula triggers in text cells (CSV/Excel injection defense)."""
+        if not isinstance(value, str):
+            return value
+        if value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
+            try:
+                num = float(value)
+                import math as _math
+                if _math.isfinite(num):
+                    return value
+            except ValueError:
+                pass
+            return f"'{value}"
+        return value
+
+    @staticmethod
+    def _format_volume_display(volume: Any) -> str:
+        """Format volume without appending duplicate 'm³' if a unit is already present."""
+        vol_str = str(volume).strip()
+        if vol_str and not any(u in vol_str for u in ("m³", "m3", "ft³", "ft3")):
+            return f"{vol_str} m³"
+        return vol_str
     
     @staticmethod
     def generate_text_report(
@@ -169,7 +200,9 @@ class ReportGenerator:
         report_lines.append(f"  Hesaplama Yöntemi  : {input_params.get('backend', 'N/A')}")
         
         if 'volume' in input_params and input_params['volume']:
-            report_lines.append(f"  Hacim (ACM)        : {input_params['volume']} m³")
+            report_lines.append(
+                f"  Hacim (ACM)        : {ReportGenerator._format_volume_display(input_params['volume'])}"
+            )
         
         fraction_type = input_params.get('fraction_type', 'molar')
         report_lines.append(f"  Kompozisyon Tipi   : {fraction_type.capitalize()}")
@@ -371,7 +404,7 @@ class ReportGenerator:
             ["Kompozisyon Tipi", input_params.get('fraction_type', 'molar').capitalize()]
         ]
         if 'volume' in input_params and input_params['volume']:
-            input_data.append(["Hacim (ACM)", f"{input_params['volume']} m³"])
+            input_data.append(["Hacim (ACM)", ReportGenerator._format_volume_display(input_params['volume'])])
             
         for key, val in input_data:
             pdf.cell(50, 8, f"{key}:", border='B')
@@ -447,17 +480,27 @@ class ReportGenerator:
             pdf.set_font(font_family, "B", 8)
             # header
             header = comparison_results[0]
-            col_w = 150.0 / max(len(header), 1)
+            ncols = max(len(header), 1)
+            if ncols > 2:
+                w_prop, w_unit = 38.0, 14.0
+                w_method = (190.0 - w_prop - w_unit) / (ncols - 2)
+                col_widths = [w_prop, w_unit] + [w_method] * (ncols - 2)
+            elif ncols == 2:
+                col_widths = [110.0, 80.0]
+            else:
+                col_widths = [190.0]
             for idx, h in enumerate(header):
                 last = idx == len(header) - 1
-                pdf.cell(col_w, 7, f" {h}", border=1, fill=True,
+                w = col_widths[idx] if idx < len(col_widths) else col_widths[-1]
+                pdf.cell(w, 7, f" {h}", border=1, fill=True,
                          new_x="LMARGIN" if last else "RIGHT",
                          new_y="NEXT" if last else "LAST")
             pdf.set_font(font_family, "", 8)
             for row in comparison_results[1:]:
                 for idx, val in enumerate(row):
                     last = idx == len(row) - 1
-                    pdf.cell(col_w, 6, f" {val}", border=1,
+                    w = col_widths[idx] if idx < len(col_widths) else col_widths[-1]
+                    pdf.cell(w, 6, f" {val}", border=1,
                              new_x="LMARGIN" if last else "RIGHT",
                              new_y="NEXT" if last else "LAST")
                 if pdf.get_y() > 265:
@@ -507,20 +550,21 @@ class ReportGenerator:
 
         matrix = comparison_results if comparison_results is not None else comparison_rows
 
+        sanitize = ReportGenerator._sanitize_spreadsheet_cell
         with open(file_path, 'w', newline='', encoding='utf-8-sig') as f:
             writer = _csv.writer(f, delimiter=';')
             writer.writerow(["Gaz Kompozisyonu", "Oran (%)"])
             for gas, frac in gas_composition:
-                writer.writerow([gas, f"{frac:.6f}"])
+                writer.writerow([sanitize(gas), f"{frac:.6f}"])
             writer.writerow([])
             writer.writerow(["Özellik", "Değer", "Birim"])
             for prop, value, unit in results:
-                writer.writerow([prop, value, unit])
+                writer.writerow([sanitize(prop), sanitize(value), sanitize(unit)])
             if matrix and len(matrix) > 1:
                 writer.writerow([])
                 writer.writerow(["MODEL KARŞILAŞTIRMA MATRİSİ"])
                 for row in matrix:
-                    writer.writerow([str(c) for c in row])
+                    writer.writerow([sanitize(str(c)) for c in row])
 
     @staticmethod
     def export_excel(
@@ -561,13 +605,14 @@ class ReportGenerator:
         header_fill = PatternFill(start_color="1F538D", end_color="1F538D", fill_type="solid")
         header_font_white = Font(bold=True, color="FFFFFF")
 
+        sanitize = ReportGenerator._sanitize_spreadsheet_cell
         ws.append(["GİRİLEN PARAMETRELER"])
         for key, label in [("temperature", "Sıcaklık"), ("pressure", "Basınç"),
                            ("backend", "Hesaplama Yöntemi"), ("fraction_type", "Kompozisyon Tipi")]:
             if key in input_params:
-                ws.append([label, input_params[key]])
+                ws.append([label, sanitize(input_params[key])])
         if input_params.get("volume"):
-            ws.append(["Hacim (ACM)", input_params["volume"]])
+            ws.append(["Hacim (ACM)", sanitize(input_params["volume"])])
         ws.append([])
 
         ws.append(["GAZ KOMPOZİSYONU"])
@@ -576,7 +621,7 @@ class ReportGenerator:
             cell.font = header_font_white
             cell.fill = header_fill
         for gas, frac in gas_composition:
-            ws.append([gas, round(frac, 6)])
+            ws.append([sanitize(gas), round(frac, 6)])
         ws.append([])
 
         ws.append(["ÖZELLİK", "DEĞER", "BİRİM"])
@@ -584,7 +629,7 @@ class ReportGenerator:
             cell.font = header_font_white
             cell.fill = header_fill
         for prop, value, unit in results:
-            ws.append([prop, value, unit])
+            ws.append([sanitize(prop), sanitize(value), sanitize(unit)])
 
         for col_cells in ws.columns:
             max_len = max((len(str(c.value)) for c in col_cells if c.value is not None), default=8)
@@ -594,7 +639,7 @@ class ReportGenerator:
         if matrix and len(matrix) > 1:
             ws2 = wb.create_sheet("Karşılaştırma")
             for row in matrix:
-                ws2.append([str(c) for c in row])
+                ws2.append([sanitize(str(c)) for c in row])
             for cell in ws2[1]:
                 cell.font = header_font_white
                 cell.fill = header_fill

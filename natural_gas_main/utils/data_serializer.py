@@ -87,11 +87,19 @@ def load_inputs_from_file(filepath: str) -> Dict[str, Any]:
         DataSerializationError: If load fails or file is invalid
     """
     try:
+        if Path(filepath).stat().st_size > 1_048_576:
+            raise DataSerializationError("Dosya boyutu çok büyük (> 1 MB).")
+
         with open(filepath, 'r', encoding='utf-8') as f:
             data = json.load(f)
-        
+
+        if not isinstance(data, dict):
+            raise DataSerializationError("Geçersiz dosya formatı: JSON nesnesi bekleniyor.")
+
         # Validate schema version (major must match, minor can differ)
         file_version = data.get("version", "0.0")
+        if not isinstance(file_version, str):
+            raise DataSerializationError("Geçersiz dosya şeması: sürüm alanı metin olmalıdır.")
         file_major = file_version.split(".")[0]
         our_major = SCHEMA_VERSION.split(".")[0]
         if file_major != our_major:
@@ -103,6 +111,8 @@ def load_inputs_from_file(filepath: str) -> Dict[str, Any]:
         logger.info(f"Data loaded from {filepath}")
         return data
         
+    except DataSerializationError:
+        raise
     except json.JSONDecodeError as e:
         logger.error(f"Invalid JSON file: {e}")
         raise DataSerializationError(f"Geçersiz dosya formatı: {e}")

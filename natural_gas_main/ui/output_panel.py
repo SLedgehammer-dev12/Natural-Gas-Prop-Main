@@ -4,6 +4,9 @@ Output panel component.
 Displays calculation results in a TreeView widget with selectable unit systems.
 """
 
+import logging
+import math
+import queue
 import tkinter as tk
 from tkinter import ttk
 import customtkinter as ctk
@@ -166,6 +169,8 @@ class OutputPanel(ctk.CTkFrame):
             command=self._copy_table_to_clipboard
         )
         self.results_tree.bind("<Button-3>", self._show_results_menu)
+        self.results_tree.bind("<Button-2>", self._show_results_menu)
+        self.results_tree.bind("<Control-Button-1>", self._show_results_menu)
         
         # Auto-resize columns on window resize
         results_tab.bind("<Configure>", lambda e: self._auto_resize_columns())
@@ -336,8 +341,9 @@ class OutputPanel(ctk.CTkFrame):
         self.log_text.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
         
         # Configure log text tags for colors
+        is_dark = ctk.get_appearance_mode() == "Dark"
         self.log_text.tag_configure("DEBUG", foreground="#888888")
-        self.log_text.tag_configure("INFO", foreground="#000000")
+        self.log_text.tag_configure("INFO", foreground="#d4d4d4" if is_dark else "#000000")
         self.log_text.tag_configure("WARNING", foreground="#CC8800")
         self.log_text.tag_configure("ERROR", foreground="#CC0000")
         self.log_text.tag_configure("CRITICAL", foreground="#FF0000", background="#FFEEEE")
@@ -347,10 +353,10 @@ class OutputPanel(ctk.CTkFrame):
     
     def _setup_log_handler(self):
         """Setup custom logging handler to capture logs to Text widget."""
-        import logging
-        
         self.log_records = deque(maxlen=2000)
         self._log_lock = Lock()
+        self._pending_logs: queue.SimpleQueue = queue.SimpleQueue()
+        self._log_poll_after_id = None
         
         # Level name to numeric mapping
         self.level_map = {
@@ -364,39 +370,15 @@ class OutputPanel(ctk.CTkFrame):
         panel = self  # Reference for inner class
         
         class TextHandler(logging.Handler):
-            def __init__(self, text_widget, auto_scroll_var):
-                super().__init__()
-                self.text_widget = text_widget
-                self.auto_scroll_var = auto_scroll_var
-            
             def emit(self, record):
                 msg = self.format(record)
                 level = record.levelname
-                
                 with panel._log_lock:
                     panel.log_records.append((msg, level, record.levelno))
-                
-                def append():
-                    # Check filter on main thread (tkinter-safe)
-                    selected_level = panel.log_level_var.get()
-                    min_level = panel.level_map.get(selected_level, 0)
-                    
-                    if record.levelno >= min_level:
-                        self.text_widget.configure(state=tk.NORMAL)
-                        self.text_widget.insert(tk.END, msg + '\n', level)
-                        if self.auto_scroll_var.get():
-                            self.text_widget.see(tk.END)
-                        self.text_widget.configure(state=tk.DISABLED)
-                
-                # Schedule everything on main thread
-                try:
-                    self.text_widget.after(0, append)
-                except Exception:
-                    # Widget may already be destroyed while the app shuts down
-                    pass
+                panel._pending_logs.put((msg, level, record.levelno))
         
         # Create and add handler
-        self.text_handler = TextHandler(self.log_text, self.auto_scroll_var)
+        self.text_handler = TextHandler()
         self.text_handler.setFormatter(
             logging.Formatter('%(asctime)s [%(levelname)s] %(name)s: %(message)s', datefmt='%H:%M:%S')
         )
@@ -409,6 +391,37 @@ class OutputPanel(ctk.CTkFrame):
                 
         # Add to root logger
         root_logger.addHandler(self.text_handler)
+        self._drain_log_queue()
+
+    def _drain_log_queue(self):
+        """Drain queued log records on the main Tkinter thread."""
+        try:
+            if not self.winfo_exists():
+                return
+            selected_level = self.log_level_var.get()
+            min_level = self.level_map.get(selected_level, 0)
+            appended = False
+            while True:
+                try:
+                    msg, level, levelno = self._pending_logs.get_nowait()
+                except queue.Empty:
+                    break
+                if levelno >= min_level:
+                    if not appended:
+                        self.log_text.configure(state=tk.NORMAL)
+                        appended = True
+                    self.log_text.insert(tk.END, msg + '\n', level)
+            if appended:
+                # Cap widget lines at 2000 to prevent unbounded memory growth
+                line_count = int(self.log_text.index("end-1c").split(".")[0])
+                if line_count > 2000:
+                    self.log_text.delete("1.0", f"{line_count - 2000 + 1}.0")
+                if self.auto_scroll_var.get():
+                    self.log_text.see(tk.END)
+                self.log_text.configure(state=tk.DISABLED)
+            self._log_poll_after_id = self.after(100, self._drain_log_queue)
+        except tk.TclError:
+            self._log_poll_after_id = None
     
     def _on_log_level_change(self, event=None):
         """Handle log level filter change - refresh display."""
@@ -548,7 +561,8 @@ class OutputPanel(ctk.CTkFrame):
                 c = comp_map.get(method_name)
                 if not c: return "-"
                 val = getattr(c, attr_name, None)
-                if val is None: return "-"
+                if val is None or (isinstance(val, float) and not math.isfinite(val)):
+                    return "-"
                 return f"{val:.{decimals}f}"
                 
             rows = [
@@ -562,8 +576,8 @@ class OutputPanel(ctk.CTkFrame):
             
             for row_name, unit, attr_name, decimals in rows:
                 row_vals = [row_name, unit]
-                for col_name, method_name in comp_methods:
-                    row_vals.append(_get_val(method_name, attr_name, decimals))
+                for method_key, _ in comp_methods:
+                    row_vals.append(_get_val(method_key, attr_name, decimals))
                 self.comp_tree.insert("", tk.END, values=row_vals)
 
     def _render_phase(self, result: CalculationResult) -> None:
@@ -593,7 +607,7 @@ class OutputPanel(ctk.CTkFrame):
         if self.current_result is not None:
             self._render_main_results(self.current_result)
     
-    def display_error(self, error_message: str, log_lines: List[str] = None) -> None:
+    def display_error(self, error_message: str, log_lines: Optional[List[str]] = None) -> None:
         """
         Display error message and optional log lines.
         
@@ -725,7 +739,12 @@ class OutputPanel(ctk.CTkFrame):
 
     def shutdown(self) -> None:
         """Unregister the logging handler; call before the window is destroyed."""
-        import logging
+        if getattr(self, "_log_poll_after_id", None) is not None:
+            try:
+                self.after_cancel(self._log_poll_after_id)
+            except Exception:
+                pass
+            self._log_poll_after_id = None
         root_logger = logging.getLogger()
         try:
             root_logger.removeHandler(self.text_handler)
@@ -779,9 +798,27 @@ class OutputPanel(ctk.CTkFrame):
                   background=[('active', "#4c4c4c" if is_dark else "#e0e0e0")])
 
     def _update_theme_colors(self):
-        """Update phase envelope figure and Treeview colours when appearance mode changes."""
+        """Update phase envelope figure, log widget, and Treeview colours when appearance mode changes."""
         self._update_treeview_style()
         is_dark = ctk.get_appearance_mode() == "Dark"
+        if hasattr(self, "results_tree"):
+            self.results_tree.tag_configure(
+                "header",
+                background="#3c3c3c" if is_dark else "#E0E0E0",
+                font=("TkDefaultFont", 9, "bold"),
+            )
+            self.results_tree.tag_configure(
+                "error_header",
+                background="#5c2b2b" if is_dark else "#FFCCCC",
+                foreground="white" if is_dark else "black",
+                font=("TkDefaultFont", 9, "bold"),
+            )
+        if hasattr(self, "log_text"):
+            self.log_text.configure(
+                bg="#1e1e1e" if is_dark else "white",
+                fg="#d4d4d4" if is_dark else "black",
+            )
+            self.log_text.tag_configure("INFO", foreground="#d4d4d4" if is_dark else "#000000")
         bg_col = '#2b2b2b' if is_dark else '#f0f0f0'
         fg_col = 'white' if is_dark else 'black'
         self.phase_fig.patch.set_facecolor(bg_col)
@@ -792,6 +829,10 @@ class OutputPanel(ctk.CTkFrame):
         self.phase_ax.xaxis.label.set_color(fg_col)
         self.phase_ax.yaxis.label.set_color(fg_col)
         self.phase_ax.title.set_color(fg_col)
+        legend = self.phase_ax.get_legend()
+        if legend is not None:
+            for text in legend.get_texts():
+                text.set_color(fg_col)
         self.phase_canvas.draw()
 
     def _plot_phase_envelope(self, phase_env_data: PhaseEnvelopeData, current_t: float, current_p: float):
@@ -845,12 +886,10 @@ class OutputPanel(ctk.CTkFrame):
         
     def save_phase_envelope_plot(self, file_path: str) -> bool:
         """Save current phase envelope plot to image file."""
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        legend = self.phase_ax.get_legend()
         try:
-            # Ensure we're in a clean state for saving
-            is_dark = ctk.get_appearance_mode() == "Dark"
             if is_dark:
-                # Temporarily change text color to white for visibility on white PDF background
-                # or just use a white background for the export
                 self.phase_fig.patch.set_facecolor('white')
                 self.phase_ax.set_facecolor('white')
                 self.phase_ax.tick_params(colors='black')
@@ -859,10 +898,16 @@ class OutputPanel(ctk.CTkFrame):
                 self.phase_ax.xaxis.label.set_color('black')
                 self.phase_ax.yaxis.label.set_color('black')
                 self.phase_ax.title.set_color('black')
-                
+                if legend is not None:
+                    for text in legend.get_texts():
+                        text.set_color('black')
+
             self.phase_fig.savefig(file_path, dpi=150, bbox_inches='tight')
-            
-            # Restore theme
+            return True
+        except Exception as e:
+            logging.getLogger(__name__).error(f"Error saving plot: {e}")
+            return False
+        finally:
             if is_dark:
                 bg_col = '#2b2b2b'
                 fg_col = 'white'
@@ -874,8 +919,10 @@ class OutputPanel(ctk.CTkFrame):
                 self.phase_ax.xaxis.label.set_color(fg_col)
                 self.phase_ax.yaxis.label.set_color(fg_col)
                 self.phase_ax.title.set_color(fg_col)
-                self.phase_canvas.draw()
-            return True
-        except Exception as e:
-            print(f"Error saving plot: {e}")
-            return False
+                if legend is not None:
+                    for text in legend.get_texts():
+                        text.set_color(fg_col)
+                try:
+                    self.phase_canvas.draw()
+                except Exception:
+                    pass

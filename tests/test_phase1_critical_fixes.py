@@ -206,10 +206,11 @@ class TestOverallPhase1:
 
     def test_z_factor_accuracy_improved_after_sutton_fix(self):
         """With Sutton fix, Z-factor predictions should be more reasonable."""
+        import CoolProp.CoolProp as CP
         from natural_gas_main.models.z_factor import StandingKatzZFactor
         from natural_gas_main.models.gas_data import GasMixture, GasComponent
 
-        estimator = StandingKatzZFactor(None)
+        estimator = StandingKatzZFactor(CP)
         mixture = GasMixture(
             components=[
                 GasComponent(name="Methane", fraction=90.0),

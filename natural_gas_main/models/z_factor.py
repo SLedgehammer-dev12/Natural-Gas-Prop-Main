@@ -42,9 +42,6 @@ class ZFactorEstimate:
 class StandingKatzZFactor:
     """ANN10/ANN5/DAK Z estimators based on pseudo-reduced properties."""
 
-    # Cache for pure-component critical properties (name -> (Tcrit, pcrit, M))
-    _props_cache: Dict[str, tuple] = {}
-
     PPR_MIN = 0.0
     PPR_MAX = 30.0
     TPR_MIN = 1.0
@@ -99,6 +96,7 @@ class StandingKatzZFactor:
 
     def __init__(self, coolprop_module: Any):
         self.cp = coolprop_module
+        self._props_cache: Dict[str, tuple] = {}
 
     def pseudo_critical(self, mixture: GasMixture) -> PseudoCriticalProperties:
         """Calculate Kay-rule pseudo-critical properties.
@@ -357,22 +355,9 @@ class StandingKatzZFactor:
         return (z_n + 1) * (self.Z_MAX - self.Z_MIN) / 2 + self.Z_MIN
 
     def _mole_fractions(self, mixture: GasMixture) -> Dict[str, float]:
-        if mixture.fraction_type == "molar":
-            total = sum(component.to_decimal() for component in mixture.components)
-            return {component.name: component.to_decimal() / total for component in mixture.components}
-
-        mole_amounts = {}
-        total_moles = 0.0
-        for component in mixture.components:
-            cp_name = GasMixture._format_gas_name_for_coolprop(component.name)
-            mw = self.cp.PropsSI("M", cp_name)
-            moles = component.to_decimal() / mw
-            mole_amounts[component.name] = moles
-            total_moles += moles
-
-        if total_moles <= 0:
-            raise ValueError("Mass fractions could not be converted to mole fractions")
-        return {name: moles / total_moles for name, moles in mole_amounts.items()}
+        return mixture.to_molar_fractions(
+            molar_mass_fn=lambda cp_name: self.cp.PropsSI("M", cp_name)
+        )
 
     @staticmethod
     def _log_sig(value: float) -> float:

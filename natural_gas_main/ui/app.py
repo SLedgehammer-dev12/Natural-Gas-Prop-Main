@@ -33,6 +33,7 @@ from natural_gas_main.utils.data_serializer import (
     FILE_EXTENSION,
     FILE_TYPE_NAME
 )
+from natural_gas_main.utils.logger import resolve_log_path
 from natural_gas_main.utils.updater import UpdateChecker
 
 
@@ -83,6 +84,7 @@ class ThermoApp(ctk.CTk):
         self._create_main_layout()
         self._create_status_bar()
         
+        self._queue_after_id = None
         self._check_queue()
         
         # Optional silent update check on startup (opt-in via Help menu)
@@ -101,6 +103,12 @@ class ThermoApp(ctk.CTk):
             "Programdan çıkmak istediğinize emin misiniz?\n"
             "Kaydedilmemiş değişiklikler kaybolacaktır."
         ):
+            if self._queue_after_id is not None:
+                try:
+                    self.after_cancel(self._queue_after_id)
+                except Exception:
+                    pass
+                self._queue_after_id = None
             # Unregister the log handler so the destroyed text widget is not
             # scheduled again (prevents TclError / handler leak).
             if hasattr(self, 'output_panel'):
@@ -139,24 +147,6 @@ class ThermoApp(ctk.CTk):
                 if gas_list:
                     self.logger.info(f"Loaded {len(gas_list)} focused gases from CoolProp")
                     return gas_list
-                fluids = CP.get_global_param_string("FluidsList")
-                if fluids:
-                    all_gases = [f.strip() for f in fluids.split(',') if f.strip()]
-                    # Filter for natural gas focused components
-                    natural_gases = [g.lower() for g in config.NATURAL_GAS_FOCUS_LIST]
-                    gas_list = sorted([
-                        f for f in all_gases
-                        if f.lower() in natural_gases
-                    ])
-
-                    display_aliases = {
-                        "n-Propane": "Propane",
-                    }
-                    gas_list = sorted({display_aliases.get(g, g) for g in gas_list})
-
-                    if not gas_list: # Fallback if filter is too strict
-                        gas_list = sorted(all_gases)
-
             except Exception as e:
                 self.logger.error(f"Failed to load CoolProp gas list: {e}")
         
@@ -348,6 +338,11 @@ class ThermoApp(ctk.CTk):
         # Store preference
         preferences.set_preference("ctk_appearance_mode", new_mode)
         # Update plots and other theme-dependent elements
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        if hasattr(self, 'main_paned'):
+            self.main_paned.configure(bg="#2b2b2b" if is_dark else "#d9d9d9")
+        if hasattr(self, 'input_panel'):
+            self.input_panel._update_theme_colors()
         if hasattr(self, 'output_panel'):
             self.output_panel._update_theme_colors()
             if self.output_panel.current_result is not None:
@@ -434,7 +429,7 @@ class ThermoApp(ctk.CTk):
                 self._cancel_requested = False
 
     def _check_queue(self):
-        """Check queue for calculation results."""
+        """Check queue for calculation and background update results."""
         try:
             while True:
                 msg_type, data = self.result_queue.get_nowait()
@@ -446,6 +441,13 @@ class ThermoApp(ctk.CTk):
                         self._on_calculation_cancelled()
                     elif msg_type == "error":
                         self._on_calculation_error(data)
+                    elif msg_type == "update_result":
+                        has_update, update_info, status_msg = data
+                        self._on_update_check_result(has_update, update_info, status_msg)
+                    elif msg_type == "update_error":
+                        self._on_update_check_error(data)
+                    elif msg_type == "silent_update_result":
+                        self._on_silent_update_result(bool(data))
                 except Exception as e:
                     self._on_calculation_error(e)
                 finally:
@@ -453,7 +455,7 @@ class ThermoApp(ctk.CTk):
         except queue.Empty:
             pass
         finally:
-            self.after(40, self._check_queue)
+            self._queue_after_id = self.after(40, self._check_queue)
             
     def _run_calculation(self, inputs: dict):
         """
@@ -624,7 +626,7 @@ class ThermoApp(ctk.CTk):
         Returns:
             List of log lines
         """
-        log_file = config.LOG_FILE
+        log_file = str(resolve_log_path(config.LOG_FILE))
         
         if not os.path.exists(log_file):
             return []
@@ -691,31 +693,32 @@ class ThermoApp(ctk.CTk):
                     comparison_results=comparison_rows
                 )
             elif lower.endswith(".pdf"):
-                # Save plot to temp file
                 import tempfile
-                import os
-                
+
                 plot_img = None
-                if self.last_result.phase_envelope:
-                    fd, temp_path = tempfile.mkstemp(suffix=".png")
-                    os.close(fd)
-                    if self.output_panel.save_phase_envelope_plot(temp_path):
-                        plot_img = temp_path
-                
-                # Generate PDF
-                ReportGenerator.generate_pdf_report(
-                    input_params,
-                    results,
-                    gas_composition,
-                    file_path,
-                    plot_image_path=plot_img,
-                    comparison_results=comparison_rows
-                )
-                
-                # Cleanup temp file
-                if plot_img and os.path.exists(plot_img):
-                    try: os.remove(plot_img)
-                    except Exception: pass
+                temp_path = None
+                try:
+                    if self.last_result.phase_envelope:
+                        fd, temp_path = tempfile.mkstemp(suffix=".png")
+                        os.close(fd)
+                        if self.output_panel.save_phase_envelope_plot(temp_path):
+                            plot_img = temp_path
+
+                    # Generate PDF
+                    ReportGenerator.generate_pdf_report(
+                        input_params,
+                        results,
+                        gas_composition,
+                        file_path,
+                        plot_image_path=plot_img,
+                        comparison_results=comparison_rows
+                    )
+                finally:
+                    if temp_path and os.path.exists(temp_path):
+                        try:
+                            os.remove(temp_path)
+                        except OSError:
+                            pass
             else:
                 # Fallback to Text
                 ReportGenerator.generate_and_save(
@@ -723,7 +726,7 @@ class ThermoApp(ctk.CTk):
                     results,
                     gas_composition,
                     file_path,
-                    log_file=config.LOG_FILE
+                    log_file=str(resolve_log_path(config.LOG_FILE))
                 )
             
             dialogs.show_info("Başarılı", f"Rapor başarıyla kaydedildi:\n{file_path}")
@@ -784,8 +787,12 @@ class ThermoApp(ctk.CTk):
             
             # Validate data
             if not validate_loaded_data(data):
-                dialogs.show_warning("Yükleme Uyarısı", "Dosya formatı beklenen şekilde değil. Bazı veriler yüklenemeyebilir.")
-            
+                dialogs.show_error(
+                    "Yükleme Hatası",
+                    "Dosya formatı geçersiz veya bozuk. Veriler yüklenemedi.",
+                )
+                return
+
             # Apply to input panel
             self.input_panel.set_load_data(data)
             
@@ -806,9 +813,9 @@ class ThermoApp(ctk.CTk):
             try:
                 checker = UpdateChecker()
                 has_update, update_info, status_msg = checker.check_for_updates()
-                self.after(0, self._on_update_check_result, has_update, update_info, status_msg)
+                self.result_queue.put(("update_result", (has_update, update_info, status_msg)))
             except Exception as e:
-                self.after(0, self._on_update_check_error, e)
+                self.result_queue.put(("update_error", e))
 
         threading.Thread(target=_check, daemon=True).start()
 
@@ -829,9 +836,9 @@ class ThermoApp(ctk.CTk):
             try:
                 checker = UpdateChecker()
                 has_update, _, _ = checker.check_for_updates()
-                self.after(0, self._on_silent_update_result, has_update)
+                self.result_queue.put(("silent_update_result", has_update))
             except Exception:
-                self.after(0, self._on_silent_update_result, False)
+                self.result_queue.put(("silent_update_result", False))
 
         threading.Thread(target=_check, daemon=True).start()
 
@@ -839,7 +846,7 @@ class ThermoApp(ctk.CTk):
         """Handle the silent update check result on the main thread."""
         if has_update:
             self.status_var.set("✨ Yeni sürüm mevcut: Yardım > Güncellemeleri Denetle")
-        else:
+        elif not self._is_calculating:
             self.status_var.set("Hazır.")
 
     def _on_update_check_result(self, has_update, update_info, status_msg):

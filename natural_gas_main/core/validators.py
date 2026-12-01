@@ -174,7 +174,7 @@ def validate_gas_fraction(fraction: float) -> None:
     Raises:
         ValidationError: If fraction is out of valid range
     """
-    if fraction < 0 or fraction > 100:
+    if not math.isfinite(fraction) or fraction < 0 or fraction > 100:
         raise ValidationError(
             "Gaz Yüzdesi",
             f"0 ile 100 arasında olmalıdır. Girilen: {fraction}"
@@ -194,7 +194,7 @@ def validate_total_fraction(fractions: List[float], tolerance: float = 1e-4) -> 
     """
     total = sum(fractions)
     
-    if abs(total - 100.0) > tolerance:
+    if not math.isfinite(total) or abs(total - 100.0) > tolerance:
         raise ValidationError(
             "Gaz Kompozisyonu",
             f"Yüzdelerin toplamı 100 olmalıdır. Mevcut toplam: {total:.4f}%"

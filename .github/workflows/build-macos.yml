@@ -6,11 +6,13 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-macos:
     runs-on: macos-latest
+    permissions:
+      contents: write
     steps:
       - uses: actions/checkout@v5
 
@@ -23,30 +25,27 @@ jobs:
         uses: actions/cache@v5
         with:
           path: ~/Library/Caches/pip
-          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt') }}
+          key: ${{ runner.os }}-pip-${{ hashFiles('requirements.txt', 'pyproject.toml') }}
           restore-keys: ${{ runner.os }}-pip-
 
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt
-          python -m pip install -e .
+          python -m pip install -e . --no-deps
           python -m pip install pyinstaller pytest pytest-cov
           python -m pip check
           python -c "import numpy, matplotlib; print('NumPy:', numpy.__version__, numpy.__file__); print('Matplotlib:', matplotlib.__version__)"
 
-      - name: Remove NeqSim (no Java JVM on CI)
-        run: python -m pip uninstall -y neqsim 2>/dev/null || true
-
-      - name: Run tests (skip NeqSim - no Java JVM on CI)
-        run: python -m pytest --ignore=tests/test_neqsim_calculator.py --ignore=tests/test_neqsim_calculator_edge.py -q
+      - name: Run tests (skip UI — headless CI)
+        run: python -m pytest tests/ -k "not ui" --cov=natural_gas_main --cov-fail-under=60 -q
 
       - name: Build .app bundle
         run: python -m PyInstaller "Natural Gas Prop Main.spec" --clean --noconfirm
 
       - name: Create .dmg
         run: |
-          APP_DIR=$(ls -d dist/"Natural Gas Prop Main"*/ 2>/dev/null | head -1)
+          APP_DIR=$(ls -d dist/*.app 2>/dev/null | head -1)
           if [ -d "$APP_DIR" ]; then
             VERSION=$(python -c "import json; print(json.load(open('version.json'))['version'].lstrip('v'))")
             hdiutil create -volname "Natural Gas Prop" \

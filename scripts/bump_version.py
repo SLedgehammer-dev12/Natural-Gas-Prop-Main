@@ -111,17 +111,29 @@ def bump_spec(v: str, vi: tuple):
     path = ROOT / "Natural Gas Prop Main.spec"
     text = path.read_text("utf-8")
 
-    text = re.sub(
-        r"CFBundleShortVersionString':\s*'[^']*'",
-        f"CFBundleShortVersionString': '{vi[0]}.{vi[1]}.{vi[2]}'",
-        text,
-    )
-    text = re.sub(
-        r"CFBundleVersion':\s*'[^']*'",
-        f"CFBundleVersion': '{vi[0]}.{vi[1]}.{vi[2]}.0'",
-        text,
-    )
+    if "_bundle_version" not in text:
+        text = re.sub(
+            r"CFBundleShortVersionString':\s*'[^']*'",
+            f"CFBundleShortVersionString': '{vi[0]}.{vi[1]}.{vi[2]}'",
+            text,
+        )
+        text = re.sub(
+            r"CFBundleVersion':\s*'[^']*'",
+            f"CFBundleVersion': '{vi[0]}.{vi[1]}.{vi[2]}.0'",
+            text,
+        )
+        path.write_text(text, "utf-8")
+    print(f"  ✓ {path.relative_to(ROOT)}")
 
+
+def bump_android(v_no_v: str, vi: tuple):
+    path = ROOT / "Mobile App" / "app" / "build.gradle.kts"
+    if not path.exists():
+        return
+    text = path.read_text("utf-8")
+    version_code = vi[0] * 100 + vi[1] * 10 + vi[2]
+    text = re.sub(r"versionCode\s*=\s*\d+", f"versionCode = {version_code}", text)
+    text = re.sub(r'versionName\s*=\s*"[^"]*"', f'versionName = "{v_no_v}"', text)
     path.write_text(text, "utf-8")
     print(f"  ✓ {path.relative_to(ROOT)}")
 
@@ -182,6 +194,7 @@ def main():
     bump_version_json(new_version)
     bump_version_info(new_version, vi)
     bump_spec(new_version, vi)
+    bump_android(v_no_v, vi)
     bump_dialogs(new_version)
 
     print(f"\n✅ All version references updated to {new_version}")

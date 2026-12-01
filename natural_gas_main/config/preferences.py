@@ -45,7 +45,10 @@ def load_preferences() -> dict:
     
     try:
         with open(prefs_path, 'r', encoding='utf-8') as f:
-            _cache = json.load(f)
+            loaded = json.load(f)
+        if not isinstance(loaded, dict):
+            raise ValueError("Preferences JSON must be an object")
+        _cache = loaded
         return _cache.copy()
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to load preferences: {e}")
@@ -62,13 +65,26 @@ def save_preferences(prefs: dict) -> None:
     """
     global _cache
     try:
+        import os
+        import tempfile
+
         current = load_preferences()
         current.update(prefs)
         _cache = current
-        
+
         prefs_path = _prefs_file()
-        with open(prefs_path, 'w', encoding='utf-8') as f:
-            json.dump(current, f, indent=4)
+        prefs_path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp_path = tempfile.mkstemp(dir=str(prefs_path.parent), suffix=".tmp")
+        try:
+            with os.fdopen(fd, 'w', encoding='utf-8') as f:
+                json.dump(current, f, indent=4)
+            os.replace(tmp_path, str(prefs_path))
+        except Exception:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
     except Exception as e:
         logging.getLogger(__name__).error(f"Failed to save preferences: {e}")
 

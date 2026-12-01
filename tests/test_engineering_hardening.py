@@ -399,11 +399,11 @@ def test_updater_exposes_sha256_and_validates_url(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-        def read(self):
+        def read(self, _size=None):
             return json.dumps({
                 "version": "v99.0.0",
                 "date": "2026-01-01",
-                "download_url": "https://github.com/user/repo/releases/tag/v99.0.0",
+                "download_url": "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v99.0.0",
                 "sha256": "abc123def456",
             }).encode("utf-8")
 
@@ -436,7 +436,7 @@ def test_updater_blocks_non_github_download_url(monkeypatch):
         def __exit__(self, *exc):
             return False
 
-        def read(self):
+        def read(self, _size=None):
             return json.dumps({
                 "version": "v99.0.0",
                 "download_url": "https://evil.example.com/malware.zip",

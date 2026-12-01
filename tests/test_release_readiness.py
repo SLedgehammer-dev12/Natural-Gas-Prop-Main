@@ -46,3 +46,23 @@ def test_pyproject_version_matches_code():
 
     py_version = pyproject["project"]["version"]
     assert config.APP_VERSION.lstrip("v") == py_version
+
+
+def test_packaging_and_mobile_versions_match_pyproject():
+    """version_info.txt, PyInstaller spec, and Android Gradle stay in sync."""
+    import re
+    import tomllib
+
+    with open(ROOT / "pyproject.toml", "rb") as f:
+        py_version = tomllib.load(f)["project"]["version"]
+
+    v_info = (ROOT / "version_info.txt").read_text(encoding="utf-8")
+    assert f"v{py_version}" in v_info
+
+    spec = (ROOT / "Natural Gas Prop Main.spec").read_text(encoding="utf-8")
+    assert "'openpyxl'" in spec
+    assert "'_bundle_version'" in spec or "_bundle_version" in spec
+
+    gradle = (ROOT / "Mobile App" / "app" / "build.gradle.kts").read_text(encoding="utf-8")
+    m = re.search(r'versionName\s*=\s*"([^"]+)"', gradle)
+    assert m and m.group(1) == py_version

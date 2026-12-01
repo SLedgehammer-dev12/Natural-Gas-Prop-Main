@@ -9,7 +9,7 @@ import logging
 from pathlib import Path
 
 # Import from package
-from natural_gas_main.utils.logger import setup_logging
+from natural_gas_main.utils.logger import setup_logging, resolve_log_path
 from natural_gas_main.config.settings import config
 
 
@@ -21,10 +21,10 @@ def main():
     2. UI modüllerini import eder
     3. Ana pencereyi oluşturur ve başlatır
     """
-    import os, tempfile
+    import os
 
-    # Write startup marker for debugging
-    startup_log = os.path.join(tempfile.gettempdir(), "ngp_startup.log")
+    # Write startup marker in user-private state directory
+    startup_log = str(resolve_log_path("ngp_startup.log"))
     try:
         with open(startup_log, "a") as f:
             f.write(f"STARTING Natural Gas Prop Main {config.APP_VERSION}\n")

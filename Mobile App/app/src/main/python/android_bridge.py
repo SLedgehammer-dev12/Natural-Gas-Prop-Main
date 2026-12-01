@@ -85,7 +85,6 @@ def calculate_properties_json(input_json_str: str) -> str:
         return json.dumps({
             "status": "error",
             "error_message": str(e),
-            "traceback": traceback.format_exc()
         })
 
 def generate_pdf_report_json(input_json_str: str, output_pdf_path: str) -> str:
@@ -174,6 +173,5 @@ def generate_pdf_report_json(input_json_str: str, output_pdf_path: str) -> str:
         return json.dumps({
             "status": "error",
             "error_message": str(e),
-            "traceback": traceback.format_exc()
         })
 

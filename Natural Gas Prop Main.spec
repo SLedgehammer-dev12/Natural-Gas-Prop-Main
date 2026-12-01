@@ -30,6 +30,7 @@ if _version == "unknown":
         _version = "v0.0.0"
 
 _exe_name = f"Natural Gas Prop Main {_version}"
+_bundle_version = _version.lstrip("v")
 
 a = Analysis(
     ['run_app.py'],
@@ -51,6 +52,7 @@ a = Analysis(
         'packaging',
         'pydantic',
         'certifi',
+        'openpyxl',
     ],
     hookspath=['hooks'],
     hooksconfig={},
@@ -100,8 +102,8 @@ if sys.platform == 'darwin':
         bundle_identifier='com.kompresorpompa.naturalgasprop',
         info_plist={
             'NSHighResolutionCapable': True,
-            'CFBundleShortVersionString': '1.8.3',
-            'CFBundleVersion': '1.8.3.0',
+            'CFBundleShortVersionString': _bundle_version,
+            'CFBundleVersion': f'{_bundle_version}.0',
             'CFBundleName': 'Natural Gas Prop Main',
             'CFBundleDisplayName': 'Natural Gas Prop Main',
             'LSMinimumSystemVersion': '10.15',

@@ -223,7 +223,7 @@ def show_new_features_info() -> None:
     from natural_gas_main.config.settings import config
     version = config.APP_VERSION
     dialog = ctk.CTkToplevel()
-    dialog.title(f"Yenilikler - Sürüm v1.9.0")
+    dialog.title(f"Yenilikler - Sürüm {version}")
     dialog.geometry("620x560")
     dialog.resizable(False, False)
     
@@ -235,7 +235,7 @@ def show_new_features_info() -> None:
     
     ctk.CTkLabel(
         frame, 
-        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM v1.9.0",
+        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM {version}",
         font=ctk.CTkFont(size=15, weight="bold")
     ).pack(pady=(0, 15))
     
@@ -263,176 +263,6 @@ def show_new_features_info() -> None:
             "  - Üst sürüm sınırları kilitlendi, eksik openpyxl eklendi.\n"
             "  - Coverage artık UI katmanını da ölçüyor (dürüst %73).\n\n"
             "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER (Performans & Doğruluk):\n\n"
-            "• HESAPLAMA HIZLANDIRMA:\n"
-            "  - Faz Zarfı karışım bazlı önbelleğe alındı (aynı karışımda\n"
-            "    farklı T/P değişimlerinde 300 ms -> 0 ms anında yanıt).\n"
-            "  - Saf bileşen molar kütle ve hava yoğunluğu sorguları önbelleklendi.\n"
-            "  - Gaz adı normalizasyonu ve kromatografi eşlemesi lru_cache ile hızlandırıldı.\n\n"
-            "• PARALEL HESAPLAMA:\n"
-            "  - 11 EOS karşılaştırma matrisi iş parçacığı havuzu (max_workers=5)\n"
-            "    ile çok çekirdekte tam paralel hale getirildi.\n\n"
-            "• ARAYÜZ VE RAPORLAMA:\n"
-            "  - UI sonuç aktarım periyodu 40 ms'ye indirilerek tepki süresi artırıldı.\n"
-            "  - Excel (.xlsx) ve CSV dışa aktarma parametre uyumluluğu sağlandı.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md ve WHAT_IS_NEW.md dosyalarına bakın."
-        )
-    elif version == "v1.8.2":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER (Hotfix):\n\n"
-            "• UYGULAMA İKONU:\n"
-            "  Programa özel tematik ikon eklendi (basınç göstergesi +\n"
-            "  doğal gaz alevi). macOS (.icns) ve Windows (.ico).\n\n"
-            "• ÇALIŞTIRMA DOSYASI ADI:\n"
-            "  Executable adı artık sürüm numarasıyla sonlanıyor\n"
-            "  (örn. 'Natural Gas Prop Main v1.8.2').\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.1":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ DÜZELTMELER (Hotfix):\n\n"
-            "• GÜNCELLEME SSL HATASI DÜZELTİLDİ:\n"
-            "  macOS'ta 'CERTIFICATE_VERIFY_FAILED' hatası giderildi.\n"
-            "  Güncelleme denetimi artık certifi CA paketini kullanıyor;\n"
-            "  macOS python.org ve paketlenmiş .app sürümlerinde HTTPS\n"
-            "  doğrulaması güvenli şekilde çalışıyor.\n\n"
-            "• TLS doğrulaması asla devre dışı bırakılmıyor (güvenlik korunur).\n"
-            "• Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.0":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER (Mühendislik Güçlendirme):\n\n"
-            "• DOĞRULUK: Standart basınç birim hatası düzeltildi (101.325 kPa).\n"
-            "  Wichert-Aziz asit gaz düzeltmesi artık H2S/CO2 takma adlarını\n"
-            "  ve Türkçe isimleri de tanıyor. DAK çözücü Newton-Raphson'a\n"
-            "  geçirildi (kritik bölgede yakınsama kararlılığı).\n\n"
-            "• HİDRAT: Ampirik modeller SG/basınç geçerlilik aralıklarıyla\n"
-            "  filtreleniyor; sınır dışı modeller ortalamadan çıkarılıyor.\n\n"
-            "• GİRDİ: Türkçe virgül (,) girişi destekleniyor. %0.00 bileşenler\n"
-            "  kromatograf şablonlarında artık sorun çıkarmıyor. .ngp şema\n"
-            "  doğrulaması Pydantic modeliyle güçlendirildi.\n\n"
-            "• UX: '100%'e Normalleştir', 'Panodan Yapıştır', özel şablon\n"
-            "  yönetimi, molar↔kütle otomatik dönüşüm, çift-tık/Enter kısayolları.\n\n"
-            "• RAPOR: Excel (.xlsx) ve CSV dışa aktarma, tabloyu panoya kopyalama,\n"
-            "  PDF'e model karşılaştırma matrisi eklendi.\n\n"
-            "• PERFORMANS: Z-karşılaştırma matrisi paralelleştirildi.\n"
-            "• GÜVENLİK: Engineering disclaimer tüm raporlara eklendi.\n"
-            "• 672 test, %94 coverage.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER:\n\n"
-            "• Backend-Gaz Uyumluluk Göstergeleri:\n"
-            "  Her gaz satırında yeşil ✓ / kırmızı ✗ uyumluluk simgesi.\n"
-            "  Uyumsuz gazlar turuncu renkte, özet uyarı etiketi eklendi.\n\n"
-            "• Dinamik Gaz Listesi:\n"
-            "  'Yalnızca Yöntem Gazları' toggle ile seçilen backend'e\n"
-            "  uygun gazlar otomatik filtreleniyor (GERG-2008 → 21 bileşen).\n"
-            "  Gaz sayacı etiketi: '38/132 gaz gösteriliyor'.\n\n"
-            "• Backend-Gaz Uyumluluk API'si:\n"
-            "  check_gas_backend_support() ve get_unsupported_gases_for_backend()\n"
-            "  fonksiyonları ile programatik uyumluluk kontrolü.\n\n"
-            "🔧 DÜZELTMELER:\n"
-            "• AGA8 log düzeltmeleri: Çifte 'Non-AGA8 bileşenler' logu kaldırıldı.\n"
-            "• Preferred backend GERG-2008/AGA8-Detail, non-AGA8 karışımlarda\n"
-            "  artık backends listesinden doğru şekilde çıkarılıyor.\n"
-            "• Z-factor karşılaştırmasında non-AGA8 karışımlar için AGA8 atlanıyor.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER:\n\n"
-            "• Gelişmiş AV Koruması ve Taşınabilir Paketler:\n"
-            "  Windows için resmi imzalı Python gömülü dağıtımı\n"
-            "  (win64-portable) ve sessiz başlatıcı (.vbs) eklendi.\n"
-            "  Böylece kurumsal antivirüs engellemeleri tamamen aşılır.\n\n"
-            "• Klasör Yapılı Dağıtım (onedir):\n"
-            "  Temp klasöründen çalıştırma yapılmadığı için güvenlik\n"
-            "  politikalarına tam uyumludur.\n\n"
-            "• Mobil & Masaüstü Senkronizasyonu:\n"
-            "  Mobil uygulama ve tüm konfigürasyonlar v1.7.2 olarak\n"
-            "  sürüm uyumlu hale getirildi.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER:\n\n"
-            "• Yeni Dağıtım Modeli (Windows): Tek .exe yerine\n"
-            "  onedir klasör dağıtımı — antivirüs false positive\n"
-            "  sorunu çözüldü, artık engellenmiyor.\n\n"
-            "• macOS Düzeltmesi: Pydantic uyumluluk sorunu\n"
-            "  (optimize=2 docstring hatası) giderildi.\n\n"
-            "• NeqSim 15 EOS Motoru: Java 21+ kuruluysa\n"
-            "  otomatik algılanır ve tüm backend'ler aktif olur.\n"
-            "  Java yoksa sadece CoolProp/AGA8 gösterilir\n"
-            "  (temiz arayüz).\n\n"
-            "• AV Uyumluluğu: Runtime hook ve gömülü JAR\n"
-            "  temizliği yapıldı, dosya sistemi taraması kaldırıldı.\n"
-            "  Java algılama AV-dostu (glob/wildcard yok).\n\n"
-            "• 606 test, %91 coverage.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ DÜZELTMELER:\n\n"
-            "• Exception Güvenliği: Tüm 'except BaseException' ve 'except: pass'\n"
-            "  yapıları temizlendi. Ctrl+C artık çalışır durumda.\n\n"
-            "• Thread Güvenliği: Update checker arka plan thread'inde çalışıyor,\n"
-            "  UI donma sorunu giderildi. Logger thread-safe hale getirildi.\n\n"
-            "• CI Kalitesi: GitHub Actions pipeline'ına test adımı eklendi,\n"
-            "  pip önbellekleme ile build süresi ~5 dk kısaltıldı.\n\n"
-            "• Termodinamik: isohexane → 2-methylpentane mapping düzeltildi.\n"
-            "  ISO 6976 artık SRK yerine GERG-2008 kullanıyor.\n\n"
-            "• Çok Loblu Faz Zarfı: Birden fazla lobu olan faz diyagramlarında\n"
-            "  cricondenbar/cricondentherm doğru tespit ediliyor.\n\n"
-            "• Hidrat Modeli: Yakınsama kontrolü eklendi.\n\n"
-            "• AGA8 Eser Bileşen: %95+ eşlenmiş bileşen varsa eser bileşenler\n"
-            "  tolere ediliyor, hata yerine rescale yapılıyor.\n\n"
-            "• Kod Kalitesi: 4x tekrar eden hava yoğunluğu helper'a çekildi.\n"
-            "  Sutton SG_hc clamp uyarısı loglanıyor.\n\n"
-            "• Tema/Style: Pasta grafiği, TreeView stilleri tema değişince\n"
-            "  otomatik güncelleniyor. Ölü widget'lar temizlendi.\n\n"
-            "• Coverage threshold %70'e yükseltildi.\n\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version in ("v1.6.0", "v1.6"):
-        info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER:\n\n"
-            "• NeqSim Entegrasyonu: Equinor NeqSim ile 15 yeni EOS modeli.\n"
-            "  - SRK/PR ailesi (8 model), CPA, Søreide-Whitson\n"
-            "  - GERG-2008, EOS-CG, Span-Wagner, UMR-PRU\n\n"
-            "• Transport Properties: Viskozite, termal iletkenlik,\n"
-            "  Joule-Thomson katsayısı, yüzey gerilimi.\n\n"
-            "• NeqSim ISO 6976: HHV/LHV/Wobbe için ISO standardı (Stage 0).\n\n"
-            "• CPA Hidrat Modeli: vdW-Platteeuw (4. model).\n\n"
-            "• Gerçek Zamanlı Hata Yükleme: crash gönderme (CurseForge/mail).\n\n"
-            "Gereksinim: Java 11+ ve pip install neqsim>=3.6.1\n"
-            "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
-        )
-    elif version == "v1.8.3":
-        info_text = (
-            "📋 BU SÜRÜMDEKİ DEĞİŞİKLİKLER:\n\n"
-            "• Kapsamlı Test Coverage: %73→%95 (545 test, 11 modül ≥%92).\n"
-            "• Test Aşama 1: exceptions, heating_value_db, result_unit_converter,\n"
-            "  settings, calculation_result → %100 coverage.\n"
-            "• Test Aşama 2: converters, z_factor, iso6976, preferences,\n"
-            "  gas_data → mock ile edge case testleri.\n"
-            "• Test Aşama 3: logger (%18→%98), updater (%40→%96),\n"
-            "  aga8_calculator (%79→%96).\n"
-            "• Test Aşama 4: calculator (%76→%93) — FakeAbstractState ile.\n"
-            "• report_generator: %80→%92 — font fallback, PDF hata yönetimi.\n"
-            "• Tüm modüllerde edge case ve exception yolu testleri.\n\n"
-            "🔧 ÖNCEKİ SÜRÜMDEN (v1.5.1) DEVAM EDEN:\n"
-            "• HEOS/SRK backend seçimi ters mantık düzeltildi.\n"
-            "• Sutton Sıcaklık Dönüşümü: °R→K dönüşüm hatası giderildi.\n"
-            "• H₂S Isıl Değer: %7.6 hata düzeltildi (ISO 6976:2016 uyumlu).\n"
-            "• ISO 6976:2016 Modülü: 8 yeni bileşen eklendi.\n"
-            "• Fraksiyon Normalizasyonu, Thread Güvenliği, Gaz Adı Eşleme.\n\n"
-            "Detaylı sürüm notları için RELEASE_NOTES.md dosyasına bakın."
         )
     else:
         info_text = f"Sürüm {version} yayında. Detaylı değişiklik listesi için RELEASE_NOTES.md dosyasına bakın."

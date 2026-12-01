@@ -1,11 +1,13 @@
-﻿"""
+"""
 Gas data models and mixture handling.
 
 Defines Pydantic models for gas components and mixtures with validation.
 """
 
-from typing import List, Literal
+from typing import Callable, Dict, List, Literal, Optional
+from functools import lru_cache
 from pydantic import BaseModel, Field, field_validator, computed_field
+import math
 import re
 import difflib
 
@@ -108,6 +110,33 @@ COOLPROP_NAME_MAP = {
     'r134a': 'R134a',
     'r22': 'R22',
     'r410a': 'R410A',
+    # Turkish common names (chromatography reports / clipboard paste)
+    'metan': 'Methane',
+    'etan': 'Ethane',
+    'propan': 'n-Propane',
+    'bütan': 'n-Butane',
+    'butan': 'n-Butane',
+    'izobütan': 'IsoButane',
+    'izobutan': 'IsoButane',
+    'pentan': 'n-Pentane',
+    'izopentan': 'Isopentane',
+    'neopentan': 'Neopentane',
+    'heksan': 'n-Hexane',
+    'heptan': 'n-Heptane',
+    'oktan': 'n-Octane',
+    'nonan': 'n-Nonane',
+    'dekan': 'n-Decane',
+    'azot': 'Nitrogen',
+    'karbondioksit': 'CarbonDioxide',
+    'hidrojensülfür': 'HydrogenSulfide',
+    'hidrojen': 'Hydrogen',
+    'oksijen': 'Oxygen',
+    'helyum': 'Helium',
+    'argon': 'Argon',
+    'karbonmonoksit': 'CarbonMonoxide',
+    'su': 'Water',
+    'etilen': 'Ethylene',
+    'propilen': 'Propylene',
 }
 
 
@@ -121,7 +150,7 @@ class GasComponent(BaseModel):
     """
     
     name: str = Field(..., min_length=1, description="Gas component name")
-    fraction: float = Field(..., gt=0, le=100, description="Fraction percentage (0-100)")
+    fraction: float = Field(..., ge=0, le=100, description="Fraction percentage (0-100)")
     
     @field_validator('name')
     @classmethod
@@ -135,8 +164,8 @@ class GasComponent(BaseModel):
     @field_validator('fraction')
     @classmethod
     def validate_fraction(cls, v: float) -> float:
-        """Validate fraction is in valid range."""
-        if v <= 0 or v > 100:
+        """Validate fraction is in valid range (0% allowed, negative/NaN/inf rejected)."""
+        if not math.isfinite(v) or v < 0 or v > 100:
             raise ValueError(f"Fraction must be between 0 and 100, got {v}")
         return v
     
@@ -171,14 +200,15 @@ class GasMixture(BaseModel):
                 f"Maximum {config.MAX_COMPONENTS} components allowed, got {len(v)}"
             )
         
-        # Check for duplicate gas names (case-insensitive)
+        # Check for duplicate gas names (case-insensitive & canonical CoolProp alias)
         names = [comp.name.lower() for comp in v]
-        if len(names) != len(set(names)):
+        canonical_names = [cls._format_gas_name_for_coolprop(comp.name).lower() for comp in v]
+        if len(names) != len(set(names)) or len(canonical_names) != len(set(canonical_names)):
             raise ValueError("Duplicate gas names are not allowed")
         
         return v
     
-    @computed_field
+    @computed_field  # type: ignore[prop-decorator]
     @property
     def total_fraction(self) -> float:
         """Calculate total fraction percentage."""
@@ -196,7 +226,7 @@ class GasMixture(BaseModel):
         """
         total = self.total_fraction
 
-        if abs(total - 100.0) > tolerance:
+        if not math.isfinite(total) or abs(total - 100.0) > tolerance:
             raise ValidationError(
                 "Gaz Kompozisyonu",
                 f"Yüzdelerin toplamı 100 olmalıdır.  Mevcut toplam: {total:.4f}%"
@@ -226,12 +256,55 @@ class GasMixture(BaseModel):
         return GasMixture(components=normalized, fraction_type=self.fraction_type)
     
     def get_decimal_fractions(self) -> List[float]:
-        """Get fractions as decimal values (0-1 range)."""
-        return [comp.to_decimal() for comp in self.components]
+        """Get fractions as decimal values (0-1 range), excluding zero-fraction components."""
+        return [comp.to_decimal() for comp in self.effective_components()]
+
+    def to_molar_fractions(
+        self,
+        molar_mass_fn: Optional[Callable[[str], float]] = None,
+    ) -> Dict[str, float]:
+        """Return normalized mole fractions (0-1 range) for effective components.
+
+        Converts mass fractions to mole fractions using component molar masses
+        so molar-only backends (AGA8, NeqSim, Z correlations) receive molar ratios.
+        """
+        eff = self.effective_components()
+        if not eff:
+            raise ValueError("No positive-fraction components in mixture")
+
+        if self.fraction_type == "molar":
+            total = sum(comp.to_decimal() for comp in eff)
+            if total <= 0:
+                raise ValueError("Total molar fraction must be positive")
+            return {comp.name: comp.to_decimal() / total for comp in eff}
+
+        lookup = molar_mass_fn or _get_molar_mass_kg_mol
+        mole_amounts: Dict[str, float] = {}
+        total_moles = 0.0
+        for comp in eff:
+            cp_name = self._format_gas_name_for_coolprop(comp.name)
+            mw = lookup(cp_name)
+            if not math.isfinite(mw) or mw <= 0:
+                raise ValueError(f"Invalid molar mass for '{comp.name}': {mw}")
+            moles = comp.to_decimal() / mw
+            mole_amounts[comp.name] = moles
+            total_moles += moles
+
+        if total_moles <= 0:
+            raise ValueError("Mass fractions could not be converted to mole fractions")
+        return {name: moles / total_moles for name, moles in mole_amounts.items()}
     
     def get_gas_names(self) -> List[str]:
         """Get list of gas names."""
         return [comp.name for comp in self.components]
+    
+    def effective_components(self) -> List[GasComponent]:
+        """Return components with a positive fraction.
+
+        0.00% components (e.g. trace gases not detected by the chromatograph)
+        are filtered out so they do not reach CoolProp/AGA8 state construction.
+        """
+        return [comp for comp in self.components if comp.fraction > 0]
     
     def to_coolprop_string(self) -> str:
         """
@@ -246,11 +319,12 @@ class GasMixture(BaseModel):
         """
         formatted_names = [
             self._format_gas_name_for_coolprop(comp.name)
-            for comp in self.components
+            for comp in self.effective_components()
         ]
         return '&'.join(formatted_names)
     
     @staticmethod
+    @lru_cache(maxsize=256)
     def _format_gas_name_for_coolprop(gas_name: str) -> str:
         """
         Format gas name for CoolProp compatibility.
@@ -265,6 +339,18 @@ class GasMixture(BaseModel):
         return COOLPROP_NAME_MAP.get(clean_name, GasMixture._fuzzy_match_gas_name(clean_name))
 
     @staticmethod
+    def _exact_coolprop_name(gas_name: str) -> "Optional[str]":
+        """Return the CoolProp name only for an exact alias match.
+
+        Unlike ``_format_gas_name_for_coolprop`` this does NOT apply fuzzy
+        matching, so arbitrary tokens (e.g. from a clipboard paste) are not
+        silently converted into a bogus gas name.
+        """
+        clean_name = re.sub(r'\s+', '', gas_name.strip()).lower()
+        return COOLPROP_NAME_MAP.get(clean_name)
+
+    @staticmethod
+    @lru_cache(maxsize=256)
     def _fuzzy_match_gas_name(clean_name: str) -> str:
         """
         Attempt fuzzy-matched gas name when exact mapping is not found.
@@ -296,9 +382,32 @@ class GasMixture(BaseModel):
         """
         heos_compatible = [g.lower() for g in config.HEOS_COMPATIBLE_GASES]
         incompatible = [
-            comp.name for comp in self.components
+            comp.name for comp in self.effective_components()
             if self._format_gas_name_for_coolprop(comp.name).lower() not in heos_compatible
         ]
         return incompatible
     
     model_config = {"frozen": False, "validate_assignment": True}
+
+
+@lru_cache(maxsize=256)
+def _get_molar_mass_kg_mol(cp_name: str) -> float:
+    """Resolve pure component molar mass (kg/mol) via CoolProp with fallback."""
+    try:
+        import CoolProp.CoolProp as CP  # type: ignore
+
+        try:
+            mw = float(CP.PropsSI("M", cp_name))
+            if math.isfinite(mw) and mw > 0:
+                return mw
+        except Exception:
+            pass
+        try:
+            mw = float(CP.AbstractState("HEOS", cp_name).molar_mass())
+            if math.isfinite(mw) and mw > 0:
+                return mw
+        except Exception:
+            pass
+    except Exception:
+        pass
+    raise ValueError(f"Molar mass unavailable for '{cp_name}'")

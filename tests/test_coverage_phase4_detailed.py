@@ -504,6 +504,8 @@ class TestMiscEdgeCases:
 
     def test_z_only_rho_air_exception(self, calc, simple_mixture):
         """_calculate_z_only_fallback handles CoolProp air density exception (line 414-415)."""
+        # Warm pseudo-critical properties first so patching PropsSI only targets Air density
+        calc.z_factor_estimator.pseudo_critical(simple_mixture)
         with patch.object(calc, '_calculate_z_factor_comparison') as mock_comp:
             from natural_gas_main.models.calculation_result import ZFactorComparison
             mock_comp.return_value = [

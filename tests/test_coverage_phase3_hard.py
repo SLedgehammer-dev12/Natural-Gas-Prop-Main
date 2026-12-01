@@ -92,8 +92,8 @@ class TestLoggerSetupLogging:
                 side_effect=[OSError("file fail"), OSError("temp fail")],
             ):
                 with patch(
-                    "tempfile.gettempdir",
-                    return_value="/nonexistent_dir_xyz",
+                    "tempfile.mkdtemp",
+                    side_effect=OSError("no temp"),
                 ):
                     setup_logging(log_file="test_stderr.log", level="INFO")
             root = logging.getLogger()
@@ -105,11 +105,15 @@ class TestLoggerSetupLogging:
             for h in original:
                 logging.getLogger().addHandler(h)
 
-    def test_custom_level_and_encoding(self):
+    def test_custom_level_and_encoding(self, tmp_path):
         from natural_gas_main.utils.logger import setup_logging
         original = logging.getLogger().handlers.copy()
         try:
-            setup_logging(log_file="test_custom.log", level="WARNING", encoding="utf-16")
+            setup_logging(
+                log_file=str(tmp_path / "test_custom.log"),
+                level="WARNING",
+                encoding="utf-16",
+            )
             root = logging.getLogger()
             assert root.level == logging.WARNING
         finally:
@@ -133,7 +137,9 @@ class TestGetLogger:
 class TestUpdateCheckerValidateUrl:
     def test_valid_github_url(self):
         from natural_gas_main.utils.updater import UpdateChecker
-        assert UpdateChecker._validate_url("https://github.com/user/repo")
+        assert UpdateChecker._validate_url(
+            "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v1.9.0"
+        )
 
     def test_empty_url(self):
         from natural_gas_main.utils.updater import UpdateChecker

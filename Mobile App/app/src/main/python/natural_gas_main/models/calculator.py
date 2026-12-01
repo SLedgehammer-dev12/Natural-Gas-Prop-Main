@@ -4,9 +4,14 @@ Thermodynamic calculator module.
 Provides the core calculation engine using CoolProp, independent of UI.
 """
 
-from typing import Optional, Tuple, List
+from typing import Any, Optional, Tuple, List, Dict
+from functools import lru_cache
 import logging
 import math
+import os
+import time
+from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import TimeoutError as FuturesTimeoutError
 
 from natural_gas_main.config.settings import config
 from natural_gas_main.core.exceptions import (
@@ -17,6 +22,11 @@ from natural_gas_main.core.exceptions import (
     ThermoCalculationError,
 )
 from natural_gas_main.models.gas_data import GasMixture
+from natural_gas_main.core.validators import (
+    validate_temperature,
+    validate_pressure,
+    validate_volume,
+)
 from natural_gas_main.models.calculation_result import (
     CalculationResult,
     ActualConditionResults,
@@ -36,15 +46,17 @@ from natural_gas_main.models.neqsim_calculator import (
     NEQSIM_AVAILABLE,
     NEQSIM_AVAILABLE_BACKENDS,
     NEQSIM_EOS_REGISTRY,
+    NEQSIM_GAS_MAPPING,
     get_neqsim_iso6976,
     get_neqsim_hydrate_temperature,
 )
 
-CP = None
+CP: Any = None
 COOLPROP_AVAILABLE = False
 
 try:
-    import CoolProp.CoolProp as CP
+    import CoolProp.CoolProp as _cp
+    CP = _cp
     COOLPROP_AVAILABLE = True
     CP.set_debug_level(0)
     logging.info("CoolProp başarıyla yüklendi")
@@ -66,21 +78,53 @@ class ThermoCalculator:
         Initialize calculator.
         
         Raises:
-            BackendNotAvailableError: If neither CoolProp nor NeqSim is installed
+            BackendNotAvailableError: If CoolProp is not installed
         """
-        if not COOLPROP_AVAILABLE and not NEQSIM_AVAILABLE:
-            raise BackendNotAvailableError("CoolProp veya NeqSim")
+        if not COOLPROP_AVAILABLE:
+            raise BackendNotAvailableError("CoolProp")
         
         self.logger = logging.getLogger(__name__)
-        self.z_factor_estimator = StandingKatzZFactor(CP if COOLPROP_AVAILABLE else None)
+        self.z_factor_estimator = StandingKatzZFactor(CP)
+        self._molar_mass_cache: Dict[str, float] = {}
+        self._air_density_cache: Dict[Tuple[float, float], float] = {}
+        self._phase_envelope_cache: Dict[Tuple[str, Tuple[float, ...], str, str], PhaseEnvelopeData] = {}
 
-    @staticmethod
-    def _air_density(pressure_pa: float, temperature_k: float) -> float:
+    def _air_density(self, pressure_pa: float, temperature_k: float) -> float:
         """Calculate air density using CoolProp with ideal gas law fallback."""
+        key = (round(pressure_pa, 4), round(temperature_k, 4))
+        if key in self._air_density_cache:
+            return self._air_density_cache[key]
         try:
-            return CP.PropsSI('D', 'T', temperature_k, 'P', pressure_pa, 'Air')
-        except Exception:
-            return pressure_pa / (287.058 * temperature_k)
+            val = CP.PropsSI('D', 'T', temperature_k, 'P', pressure_pa, 'Air')
+            if val is not None and math.isfinite(val) and val > 0:
+                if len(self._air_density_cache) >= 128:
+                    self._air_density_cache.pop(next(iter(self._air_density_cache)))
+                self._air_density_cache[key] = val
+                return val
+            self.logger.debug(
+                f"CoolProp Air density returned invalid value ({val}); "
+                f"using ideal gas fallback."
+            )
+        except Exception as e:
+            self.logger.debug(f"CoolProp Air density failed ({e}); using ideal gas fallback.")
+        if not math.isfinite(temperature_k) or temperature_k <= 0:
+            raise ThermoCalculationError(
+                f"Hava yoğunluğu hesaplanamadı: geçersiz sıcaklık T={temperature_k}K"
+            )
+        if not math.isfinite(pressure_pa) or pressure_pa <= 0:
+            raise ThermoCalculationError(
+                f"Hava yoğunluğu hesaplanamadı: geçersiz basınç P={pressure_pa}Pa"
+            )
+        return pressure_pa / (287.058 * temperature_k)
+
+    def _get_molar_mass(self, component_name: str) -> float:
+        """Get component molar mass with instance-level caching."""
+        if component_name in self._molar_mass_cache:
+            return self._molar_mass_cache[component_name]
+        # Delegate to the process-wide LRU cache (single CoolProp query per fluid).
+        m = get_cached_molar_mass(component_name)
+        self._molar_mass_cache[component_name] = m
+        return m
         
     def calculate_properties(
         self,
@@ -113,9 +157,15 @@ class ThermoCalculator:
             StateUpdateError: If state update fails
             Various exceptions from validation
         """
-        # Validate mixture total
+        # Validate mixture total + physical inputs early so that
+        # NaN/inf/zero/negative T/P fail fast with a clear ValidationError
+        # instead of a cryptic CoolProp StateUpdateError or ZeroDivisionError.
         mixture.validate_total()
-        
+        validate_temperature(temperature_k)
+        validate_pressure(pressure_pa)
+        if volume_m3 is not None:
+            validate_volume(volume_m3)
+
         # Get backend to use
         backend = self._select_backend(mixture, backend)
         
@@ -167,15 +217,25 @@ class ThermoCalculator:
         Returns:
             Tuple of (result, backend_used) or (None, "")
         """
-        # Validate total fractions
+        # Validate total fractions + physical inputs once, before trying
+        # any backend. ValidationError propagates directly (it is NOT treated
+        # as a backend failure) so users get a clear message.
         mixture.validate_total()
+        validate_temperature(temperature_k)
+        validate_pressure(pressure_pa)
+        if volume_m3 is not None:
+            validate_volume(volume_m3)
         # Determine backend order
         backends = self._get_backend_order(mixture, preferred_backend)
         
         result = None
         used_backend = ""
+        failures: List[str] = []
+        neqsim_broken = False
         
         for backend in backends:
+            if neqsim_broken and backend.startswith("neqsim-"):
+                continue
             try:
                 self.logger.info(f"Trying backend: {backend}")
                 result = self._calculate_with_backend(
@@ -189,18 +249,25 @@ class ThermoCalculator:
                     standard_name
                 )
                 used_backend = backend
-                result.z_factor_comparison = self._calculate_z_factor_comparison(
-                    mixture,
-                    temperature_k,
-                    pressure_pa,
-                    main_actual=result.actual,
-                    main_backend=backend,
-                )
                 self.logger.info(f"Successfully calculated with {backend}")
                 break
                 
-            except (StateUpdateError, ThermoCalculationError, ValueError, RuntimeError) as e:
+            except Exception as e:
+                # Broad safety net: backend failures surface as many types
+                # (StateUpdateError, ValueError, but also ZeroDivisionError /
+                # TypeError / KeyError / AttributeError from poisoned
+                # intermediate values). Catching Exception (not BaseException)
+                # keeps the fallback chain alive; the error is recorded and
+                # surfaced via backend_fallback_info.
+                failures.append(f"{backend}: {e}")
                 self.logger.warning(f"Backend {backend} failed: {e}")
+                if isinstance(e, BackendNotAvailableError) and backend.startswith("neqsim-"):
+                    if "bulunamadı" in str(e) or "desteklemiyor" in str(e):
+                        if not neqsim_broken:
+                            neqsim_broken = True
+                            self.logger.warning(
+                                "NeqSim JVM/sınıf hatası — kalan NeqSim arka uçları atlanıyor."
+                            )
                 continue
         if result is None:
             result = self._calculate_z_only_fallback(
@@ -218,6 +285,13 @@ class ThermoCalculator:
                 raise ThermoCalculationError(
                     "Hesaplama tüm yöntemlerle (HEOS, SRK, PR, AGA8, ANN10) tamamlanamadı."
                 )
+
+        # Surface the fallback reason for transparent reporting (UI + reports).
+        if result is not None and failures:
+            result.backend_fallback_info = (
+                "İstenen model başarısız olduğu için alternatif bir modelle "
+                "hesaplandı. Başarısız girişimler: " + "; ".join(failures)
+            )
 
         return result, used_backend
     
@@ -274,44 +348,54 @@ class ThermoCalculator:
         Returns:
             Ordered list of backend names
         """
-        backends = []
-        
-        # Add preferred backend if available
-        if self._is_neqsim_backend(preferred):
-            if NEQSIM_AVAILABLE:
-                backends.append(preferred)
-        elif preferred in ("GERG-2008", "AGA8-Detail"):
-            if PYAGA8_AVAILABLE:
-                backends.append(preferred)
-        else: # CoolProp backend (HEOS, SRK, PR)
-            if COOLPROP_AVAILABLE:
-                backends.append(preferred)
-                
-        # Define fallbacks in priority order
-        # We start with NeqSim backends if NeqSim is available
-        fallbacks = []
-        if NEQSIM_AVAILABLE:
-            # Add NeqSim default fallback first
-            fallbacks.append("neqsim-gerg2008")
-            # Add other NeqSim backends for fallback
-            for b in NEQSIM_AVAILABLE_BACKENDS:
-                if b not in fallbacks:
-                    fallbacks.append(b)
-                    
-        # Add legacy/native backends if available
-        if PYAGA8_AVAILABLE and not self._has_non_aga8_components(mixture):
-            fallbacks.extend(["GERG-2008", "AGA8-Detail"])
-            
-        if COOLPROP_AVAILABLE:
-            if not mixture.check_heos_compatibility():
-                fallbacks.append("HEOS")
-            fallbacks.extend(["SRK", "PR"])
-            
-        # Merge backends while keeping priority order
-        for fb in fallbacks:
-            if fb not in backends:
-                backends.append(fb)
-                
+        if self._is_neqsim_backend(preferred) and not NEQSIM_AVAILABLE:
+            backends = []
+        else:
+            backends = [preferred]
+
+        is_neqsim_preferred = self._is_neqsim_backend(preferred) and NEQSIM_AVAILABLE
+
+        heos_incompatible = mixture.check_heos_compatibility()
+        if heos_incompatible and preferred == "HEOS":
+            backends = []
+
+        non_aga8 = self._has_non_aga8_components(mixture)
+        if non_aga8:
+            self.logger.info(
+                "Non-AGA8 bileşenler tespit edildi, GERG-2008/AGA8-Detail atlanıyor."
+            )
+        if non_aga8 and preferred in ("GERG-2008", "AGA8-Detail"):
+            backends = []
+
+        if is_neqsim_preferred:
+            # If NeqSim is preferred, fallback through other NeqSim EOS first,
+            # then CoolProp/AGA8, then Z-only
+            neqsim_fallbacks = [
+                b for b in NEQSIM_AVAILABLE_BACKENDS
+                if b != preferred
+            ]
+            legacy_fallbacks = ["GERG-2008", "AGA8-Detail", "HEOS", "SRK", "PR"]
+
+            for fb in neqsim_fallbacks:
+                if fb not in backends:
+                    backends.append(fb)
+            for fb in legacy_fallbacks:
+                if fb == "HEOS" and heos_incompatible:
+                    continue
+                if fb in ("GERG-2008", "AGA8-Detail") and non_aga8:
+                    continue
+                if fb not in backends:
+                    backends.append(fb)
+        else:
+            all_fallbacks = ["GERG-2008", "AGA8-Detail", "HEOS", "SRK", "PR"]
+            for fb in all_fallbacks:
+                if fb == "HEOS" and heos_incompatible:
+                    continue
+                if fb in ("GERG-2008", "AGA8-Detail") and non_aga8:
+                    continue
+                if fb not in backends:
+                    backends.append(fb)
+
         return backends
 
     def _calculate_z_factor_comparison(
@@ -356,72 +440,32 @@ class ThermoCalculator:
         # Helper to get pseudo criticals for valid flag
         try:
             pseudo = self.z_factor_estimator.pseudo_critical(mixture)
-            ppr = pressure_pa / pseudo.pc_pa
-            tpr = temperature_k / pseudo.tc_k
+            ppr = pressure_pa / pseudo.pressure_pa
+            tpr = temperature_k / pseudo.temperature_k
         except (ValueError, ZeroDivisionError, AttributeError):
             ppr, tpr = float('nan'), float('nan')
             self.logger.debug("Pseudo-critical properties could not be calculated")
 
-        # 2. Add GERG-2008 & AGA8-Detail
-        for method in ["GERG-2008", "AGA8-Detail"]:
-            try:
-                res = calculate_aga8(mixture, temperature_k, pressure_pa, method)
-                comparisons.append(ZFactorComparison(
-                    method=method,
-                    z_factor=res.compressibility_factor,
-                    density=res.density,
-                    molar_mass=res.molar_mass,
-                    enthalpy=res.enthalpy,
-                    entropy=res.entropy,
-                    cp=res.cp,
-                    cv=res.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
-                ))
-            except Exception as e:
-                self.logger.debug(f"AGA8 {method} comparison unavailable: {e}")
-
-        # 2.5 Add NeqSim backends for comparison
-        for method in ["neqsim-gerg2008", "neqsim-srk", "neqsim-pr", "neqsim-srk-cpa"]:
-            if self._is_neqsim_backend(main_backend or "") and method == main_backend:
-                continue
-            try:
-                res, _ = calculate_neqsim(mixture, temperature_k, pressure_pa, method)
-                comparisons.append(ZFactorComparison(
-                    method=method,
-                    z_factor=res.compressibility_factor,
-                    density=res.density,
-                    molar_mass=res.molar_mass,
-                    enthalpy=res.enthalpy,
-                    entropy=res.entropy,
-                    cp=res.cp,
-                    cv=res.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
-                ))
-            except Exception as e:
-                self.logger.debug(f"NeqSim {method} comparison unavailable: {e}")
-
-        # 3. Add HEOS, SRK, PR — reuse main result when available
-        for method in ["HEOS", "SRK", "PR"]:
-            try:
-                if method == "HEOS" and mixture.check_heos_compatibility():
+        # 2.5 Add NeqSim backends for comparison (serial: JVM/JPype is not
+        # thread-safe, so NeqSim is deliberately excluded from the pool below).
+        if NEQSIM_AVAILABLE:
+            for method in ["neqsim-gerg2008", "neqsim-srk", "neqsim-pr", "neqsim-srk-cpa"]:
+                if self._is_neqsim_backend(main_backend or "") and method == main_backend:
+                    if main_actual is not None:
+                        comparisons.append(ZFactorComparison(
+                            method=method,
+                            z_factor=main_actual.compressibility_factor,
+                            density=main_actual.density,
+                            molar_mass=main_actual.molar_mass,
+                            enthalpy=main_actual.enthalpy,
+                            entropy=main_actual.entropy,
+                            cp=main_actual.cp,
+                            cv=main_actual.cv,
+                            ppr=ppr, tpr=tpr, valid=True, warning=None
+                        ))
                     continue
-                if method == main_backend and main_actual is not None:
-                    # Reuse already-computed values instead of a second state
-                    a = main_actual
-                    comparisons.append(ZFactorComparison(
-                        method=method,
-                        z_factor=a.compressibility_factor,
-                        density=a.density,
-                        molar_mass=a.molar_mass,
-                        enthalpy=a.enthalpy,
-                        entropy=a.entropy,
-                        cp=a.cp,
-                        cv=a.cv,
-                        ppr=ppr, tpr=tpr, valid=True, warning=None
-                    ))
-                else:
-                    state = self._create_state(mixture, temperature_k, pressure_pa, method)
-                    res = self._calculate_actual_conditions(state)
+                try:
+                    res, _ = calculate_neqsim(mixture, temperature_k, pressure_pa, method)
                     comparisons.append(ZFactorComparison(
                         method=method,
                         z_factor=res.compressibility_factor,
@@ -433,8 +477,114 @@ class ThermoCalculator:
                         cv=res.cv,
                         ppr=ppr, tpr=tpr, valid=True, warning=None
                     ))
+                except Exception as e:
+                    self.logger.info(f"NeqSim {method} comparison skipped (NeqSim/JVM may not be available): {e}")
+
+        # 2.6 + 3. GERG-2008, AGA8-Detail, HEOS, SRK and PR run in parallel.
+        # These backends are independent (CoolProp AbstractState / pyaga8
+        # engines are thread-safe for separate instances), which speeds up the
+        # comparison matrix without touching the non-thread-safe NeqSim bridge.
+        def _build_aga8(method: str) -> Optional[ZFactorComparison]:
+            if self._has_non_aga8_components(mixture):
+                return None
+            if method == main_backend and main_actual is not None:
+                a = main_actual
+                return ZFactorComparison(
+                    method=method,
+                    z_factor=a.compressibility_factor,
+                    density=a.density,
+                    molar_mass=a.molar_mass,
+                    enthalpy=a.enthalpy,
+                    entropy=a.entropy,
+                    cp=a.cp,
+                    cv=a.cv,
+                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                )
+            try:
+                res = calculate_aga8(mixture, temperature_k, pressure_pa, method)
+                return ZFactorComparison(
+                    method=method,
+                    z_factor=res.compressibility_factor,
+                    density=res.density,
+                    molar_mass=res.molar_mass,
+                    enthalpy=res.enthalpy,
+                    entropy=res.entropy,
+                    cp=res.cp,
+                    cv=res.cv,
+                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                )
+            except Exception as e:
+                self.logger.debug(f"AGA8 {method} comparison unavailable: {e}")
+                return None
+
+        def _build_coolprop(method: str) -> Optional[ZFactorComparison]:
+            if method == "HEOS" and mixture.check_heos_compatibility():
+                return None
+            if method == main_backend and main_actual is not None:
+                # Reuse already-computed values instead of a second state
+                a = main_actual
+                return ZFactorComparison(
+                    method=method,
+                    z_factor=a.compressibility_factor,
+                    density=a.density,
+                    molar_mass=a.molar_mass,
+                    enthalpy=a.enthalpy,
+                    entropy=a.entropy,
+                    cp=a.cp,
+                    cv=a.cv,
+                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                )
+            try:
+                state = self._create_state(mixture, temperature_k, pressure_pa, method)
+                res = self._calculate_actual_conditions(state)
+                return ZFactorComparison(
+                    method=method,
+                    z_factor=res.compressibility_factor,
+                    density=res.density,
+                    molar_mass=res.molar_mass,
+                    enthalpy=res.enthalpy,
+                    entropy=res.entropy,
+                    cp=res.cp,
+                    cv=res.cv,
+                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                )
             except Exception as e:
                 self.logger.debug(f"{method} comparison skipped: {e}")
+                return None
+
+        parallel_methods = ["GERG-2008", "AGA8-Detail", "HEOS", "SRK", "PR"]
+        by_method: Dict[str, ZFactorComparison] = {}
+        max_workers = min(5, (os.cpu_count() or 4))
+        z_timeout = config.Z_COMPARISON_TIMEOUT_S
+        deadline = time.monotonic() + z_timeout
+        executor = ThreadPoolExecutor(max_workers=max_workers)
+        try:
+            future_to_method: Dict[Future[Optional[ZFactorComparison]], str] = {}
+            for method in parallel_methods:
+                if method in ("GERG-2008", "AGA8-Detail"):
+                    future_to_method[executor.submit(_build_aga8, method)] = method
+                else:
+                    future_to_method[executor.submit(_build_coolprop, method)] = method
+            for future, method in future_to_method.items():
+                remaining = max(0.0, deadline - time.monotonic())
+                try:
+                    comp = future.result(timeout=remaining)
+                except FuturesTimeoutError:
+                    self.logger.warning(
+                        f"Z comparison backend '{method}' timed out "
+                        f"after {z_timeout}s; skipping."
+                    )
+                    continue
+                except Exception as e:
+                    self.logger.debug(f"Z comparison backend '{method}' failed: {e}")
+                    continue
+                if comp is not None:
+                    by_method[comp.method] = comp
+        finally:
+            executor.shutdown(wait=False, cancel_futures=True)
+        for method in parallel_methods:
+            if method in by_method:
+                comparisons.append(by_method[method])
 
         return comparisons
 
@@ -466,12 +616,12 @@ class ThermoCalculator:
                 ),
                 None
             )
-            if ann10 is None:
+            if ann10 is None or ann10.z_factor is None:
                 self.logger.warning("Standing-Katz ANN10 fallback unavailable or outside validity range")
                 return None
 
             pseudo = self.z_factor_estimator.pseudo_critical(mixture)
-            z_actual = ann10.z_factor
+            z_actual = float(ann10.z_factor)
             density = self._density_from_z(pressure_pa, temperature_k, pseudo.molar_mass_kg_mol, z_actual)
 
             # Standard conditions – only need ANN10 Z; skip full comparison
@@ -486,7 +636,7 @@ class ThermoCalculator:
                 ),
                 None
             )
-            z_std = std_ann10.z_factor if std_ann10 is not None else 1.0
+            z_std = float(std_ann10.z_factor) if (std_ann10 is not None and std_ann10.z_factor is not None) else 1.0
             rho_std = self._density_from_z(standard_P, standard_T, pseudo.molar_mass_kg_mol, z_std)
 
             rho_air = self._air_density(standard_P, standard_T)
@@ -516,13 +666,14 @@ class ThermoCalculator:
 
             heating_results = None
             try:
-                hhv_mass, lhv_mass = self._calculate_heating_values_reference(mixture)
+                hhv_mass, lhv_mass, missing = self._calculate_heating_values_reference(mixture)
                 heating_results = self._package_heating_values(
                     hhv_mass,
                     lhv_mass,
                     rho_std,
                     sg,
-                    "Referans veri tabanı"
+                    "Referans veri tabanı",
+                    missing=missing,
                 )
             except Exception as e:
                 self.logger.info(f"Heating values unavailable in Z-only fallback: {e}")
@@ -565,6 +716,18 @@ class ThermoCalculator:
 
     @staticmethod
     def _density_from_z(pressure_pa: float, temperature_k: float, molar_mass: float, z_factor: float) -> float:
+        if not math.isfinite(temperature_k) or temperature_k <= 0:
+            raise ThermoCalculationError(
+                f"Yoğunluk hesaplanamadı: geçersiz sıcaklık T={temperature_k}K"
+            )
+        if not math.isfinite(z_factor) or z_factor <= 0:
+            raise ThermoCalculationError(
+                f"Yoğunluk hesaplanamadı: geçersiz Z faktörü Z={z_factor}"
+            )
+        if not math.isfinite(molar_mass) or molar_mass <= 0:
+            raise ThermoCalculationError(
+                f"Yoğunluk hesaplanamadı: geçersiz molar kütle M={molar_mass}"
+            )
         return pressure_pa * molar_mass / (z_factor * 8.314462618 * temperature_k)
     
     def _calculate_with_backend(
@@ -629,7 +792,7 @@ class ThermoCalculator:
             else:
                 pe_backend = "SRK"
             state = self._create_state(mixture, temperature_k, pressure_pa, pe_backend)
-            phase_envelope = self._calculate_phase_envelope(state, pe_backend)
+            phase_envelope = self._calculate_phase_envelope(state, pe_backend, mixture=mixture)
         except Exception as e:
             self.logger.debug(f"Phase envelope skipped: {e}")
 
@@ -645,7 +808,7 @@ class ThermoCalculator:
         standard_results = self._calculate_standard_conditions(
             mixture, backend, standard_T, standard_P, standard_name
         )
-        phase_envelope = self._calculate_phase_envelope(state, backend)
+        phase_envelope = self._calculate_phase_envelope(state, backend, mixture=mixture)
         return actual_results, standard_results, phase_envelope
 
     def _compute_neqsim(
@@ -802,9 +965,46 @@ class ThermoCalculator:
                 except Exception as e:
                     self.logger.debug(f"NeqSim hydrate calculation failed: {e}")
 
-            # Average of the three empirical models only
-            temps = [t_k_hammerschmidt, t_k_motiee, t_k_towler_mokhatab]
-            t_k_average = sum(temps) / len(temps)
+            # Empirical model validity ranges (SG, max pressure in psia).
+            # Out-of-range models are excluded from the average to avoid
+            # corrupting the result with a large extrapolation error.
+            model_ranges = {
+                "Hammerschmidt": (0.55, 0.70, 1500.0),
+                "Motiee": (0.55, 0.90, 1500.0),
+                "Towler-Mokhatab": (0.60, 1.00, 1500.0),
+            }
+            model_temps = {
+                "Hammerschmidt": t_k_hammerschmidt,
+                "Motiee": t_k_motiee,
+                "Towler-Mokhatab": t_k_towler_mokhatab,
+            }
+            validity_warnings = []
+            valid_temps = []
+            for model_name, sg_limits in model_ranges.items():
+                sg_min, sg_max, p_max_psia = sg_limits
+                reasons = []
+                if not (sg_min <= specific_gravity <= sg_max):
+                    reasons.append(
+                        f"SG={specific_gravity:.3f} ({sg_min}-{sg_max} aralığı dışında)"
+                    )
+                if p_psia > p_max_psia:
+                    reasons.append(f"P={p_psia:.0f} psia (> {p_max_psia:.0f} psia)")
+                if reasons:
+                    validity_warnings.append(
+                        f"{model_name} modeli geçerlilik dışı "
+                        f"({'; '.join(reasons)}); ortalamadan çıkarıldı."
+                    )
+                else:
+                    valid_temps.append(model_temps[model_name])
+
+            # Average of the valid empirical models only
+            if not valid_temps:
+                validity_warnings.append(
+                    "Hiçbir ampirik model geçerlilik aralığında değil; "
+                    "tüm modellerin ortalaması gösterilir."
+                )
+                valid_temps = list(model_temps.values())
+            t_k_average = sum(valid_temps) / len(valid_temps)
 
             # NeqSim CPA result shown separately (recommended)
             neqsim_result: Optional[float] = None
@@ -832,7 +1032,8 @@ class ThermoCalculator:
                 risk_hammerschmidt=risk_hammerschmidt,
                 risk_motiee=risk_motiee,
                 risk_towler_mokhatab=risk_towler_mokhatab,
-                risk_average=risk_average
+                risk_average=risk_average,
+                model_validity_warnings=validity_warnings
             )
         except Exception as e:
             self.logger.error(f"Error calculating hydrate formation: {e}")
@@ -843,7 +1044,7 @@ class ThermoCalculator:
         temperature_k: float,
         pressure_pa: float,
         backend: str
-    ) -> 'CP.AbstractState':
+    ) -> Any:
         """
         Create and update CoolProp state.
         
@@ -883,20 +1084,57 @@ class ThermoCalculator:
             
     def _calculate_phase_envelope(
         self,
-        state: 'CP.AbstractState',
-        backend: str
+        state: Any,
+        backend: str,
+        mixture: Optional[GasMixture] = None
     ) -> Optional[PhaseEnvelopeData]:
         """
         Calculate phase envelope for the gas mixture.
+        Uses cached result when the same mixture and backend was previously computed.
         """
+        cache_key = None
+        if mixture is not None:
+            try:
+                cache_key = (
+                    mixture.to_coolprop_string(),
+                    tuple(round(f, 6) for f in mixture.get_decimal_fractions()),
+                    mixture.fraction_type,
+                    backend
+                )
+                if cache_key in self._phase_envelope_cache:
+                    self.logger.debug(f"Phase envelope cache hit for {backend}")
+                    return self._phase_envelope_cache[cache_key]
+            except Exception:
+                cache_key = None
+
         try:
             self.logger.debug(f"Attempting phase envelope calculation with {backend}")
-            
-            # Try to build the phase envelope. Sometimes this fails for heavy mixtures.
-            state.build_phase_envelope("")
-            
+
+            # Isolate the blocking C++ call with a timeout so a hung envelope
+            # cannot freeze the whole calculation; on timeout the main
+            # thermodynamic results are still returned (envelope=None).
+            def _build_blocking():
+                # Try to build the phase envelope. Sometimes this fails for heavy mixtures.
+                state.build_phase_envelope("")
+                return state.get_phase_envelope_data()
+
+            pe_timeout = config.PHASE_ENVELOPE_TIMEOUT_S
+            pe_executor = ThreadPoolExecutor(max_workers=1)
+            try:
+                try:
+                    pe_data = pe_executor.submit(_build_blocking).result(
+                        timeout=pe_timeout
+                    )
+                except FuturesTimeoutError:
+                    self.logger.warning(
+                        f"Phase envelope timed out after {pe_timeout}s "
+                        f"with {backend}; continuing without envelope."
+                    )
+                    return None
+            finally:
+                pe_executor.shutdown(wait=False, cancel_futures=True)
+
             # Extract the actual data arrays
-            pe_data = state.get_phase_envelope_data()
             T_array = list(pe_data.T)
             P_array = list(pe_data.p)
 
@@ -933,7 +1171,7 @@ class ThermoCalculator:
             except Exception as e:
                 self.logger.debug(f"Critical point extraction failed: {e}")
 
-            return PhaseEnvelopeData(
+            envelope_result = PhaseEnvelopeData(
                 temperature_k=T_array,
                 pressure_pa=P_array,
                 cricondentherm_t=cricondentherm_t,
@@ -942,6 +1180,13 @@ class ThermoCalculator:
                 critical_t=critical_t,
                 critical_p=critical_p,
             )
+
+            if cache_key is not None:
+                if len(self._phase_envelope_cache) >= 32:
+                    self._phase_envelope_cache.pop(next(iter(self._phase_envelope_cache)))
+                self._phase_envelope_cache[cache_key] = envelope_result
+
+            return envelope_result
         except Exception as e:
             self.logger.info(
                 f"Phase envelope unavailable with {backend}; main thermodynamic results are still valid. "
@@ -994,26 +1239,26 @@ class ThermoCalculator:
         viscosity = None
         try:
             viscosity = state.viscosity() / 0.001  # Pa·s → cP
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"CoolProp viscosity unavailable: {e}")
 
         thermal_conductivity = None
         try:
             thermal_conductivity = state.conductivity()  # W/m·K
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"CoolProp thermal conductivity unavailable: {e}")
 
         joule_thomson = None
         try:
             joule_thomson = state.joule_thomson_coefficient()  # K/Pa
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"CoolProp Joule-Thomson coefficient unavailable: {e}")
 
         surface_tension_val = None
         try:
             surface_tension_val = state.surface_tension()  # N/m
-        except Exception:
-            pass
+        except Exception as e:
+            self.logger.debug(f"CoolProp surface tension unavailable: {e}")
         
         return ActualConditionResults(
             temperature=state.T(),
@@ -1110,13 +1355,18 @@ class ThermoCalculator:
         # Stage 0: NeqSim ISO 6976 (for NeqSim backends or generally)
         if NEQSIM_AVAILABLE:
             try:
-                iso_data = get_neqsim_iso6976(mixture, T_ref)
+                iso_data = get_neqsim_iso6976(mixture, T_ref, pressure_bara=P_ref / 1e5)
                 if iso_data is not None and iso_data.get("gcv_kj_m3", 0) > 0:
                     hhv_vol = iso_data["gcv_kj_m3"] / 1000.0
                     lhv_vol = iso_data["lcv_kj_m3"] / 1000.0
-                    wobbe = iso_data.get("wobbe_kj_m3", 0) / 1000.0
-                    hhv_mass = hhv_vol / rho_std if rho_std > 0 else 0.0
-                    lhv_mass = lhv_vol / rho_std if rho_std > 0 else 0.0
+                    iso_rho = iso_data.get("density_real")
+                    denom_rho = (
+                        iso_rho
+                        if iso_rho is not None and math.isfinite(iso_rho) and iso_rho > 0
+                        else rho_std
+                    )
+                    hhv_mass = hhv_vol / denom_rho if denom_rho > 0 else 0.0
+                    lhv_mass = lhv_vol / denom_rho if denom_rho > 0 else 0.0
                     if hhv_mass > 0 and lhv_mass > 0:
                         self.logger.info("Using NeqSim ISO 6976 heating values")
                         return self._package_heating_values(
@@ -1153,7 +1403,7 @@ class ThermoCalculator:
         
         # Try Stage 2: Component-based CoolProp
         try:
-            hhv_mass, lhv_mass = self._calculate_heating_values_component_based(
+            hhv_mass, lhv_mass, missing = self._calculate_heating_values_component_based(
                 mixture,
                 backend,
                 T_ref,
@@ -1165,7 +1415,8 @@ class ThermoCalculator:
                     lhv_mass,
                     rho_std,
                     sg,
-                    "Bileşen bazlı (CoolProp)"
+                    "Bileşen bazlı (CoolProp)",
+                    missing=missing
                 )
         except Exception as e:
             self.logger.info(f"CoolProp component HHV/LHV unavailable: {e}")
@@ -1173,16 +1424,16 @@ class ThermoCalculator:
         # Try Stage 2.5: ISO 6976:2016 stoichiometric method
         try:
             if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
-                hhv_mass, lhv_mass = calculate_iso6976_heating_values(
+                iso_hhv, iso_lhv = calculate_iso6976_heating_values(
                     mixture,
                     GasMixture._format_gas_name_for_coolprop,
                     T_ref
                 )
-                if hhv_mass is not None and lhv_mass is not None and hhv_mass > 0:
+                if iso_hhv is not None and iso_lhv is not None and iso_hhv > 0:
                     self.logger.info("Using ISO 6976:2016 standard heating values")
                     return self._package_heating_values(
-                        hhv_mass,
-                        lhv_mass,
+                        iso_hhv,
+                        iso_lhv,
                         rho_std,
                         sg,
                         "ISO 6976:2016"
@@ -1201,7 +1452,7 @@ class ThermoCalculator:
                      "Result may have slight deviation."
                  )
             
-            hhv_mass, lhv_mass = self._calculate_heating_values_reference(
+            hhv_mass, lhv_mass, missing = self._calculate_heating_values_reference(
                 mixture
             )
             if hhv_mass > 0 and lhv_mass > 0:
@@ -1211,7 +1462,8 @@ class ThermoCalculator:
                     lhv_mass,
                     rho_std,
                     sg,
-                    "Referans veri tabanı"
+                    "Referans veri tabanı",
+                    missing=missing
                 )
         except Exception as e:
             self.logger.warning(f"Reference database HHV/LHV failed: {e}")
@@ -1248,16 +1500,22 @@ class ThermoCalculator:
         backend: str,
         T_ref: float,
         P_ref: float
-    ) -> Tuple[float, float]:
+    ) -> Tuple[float, float, List[str]]:
         """Calculate heating values by summing component contributions.
 
         HHVmass()/LHVmass() returns J/kg, converted to MJ/kg.
         Weights are mass fractions; molar fractions are converted via
         _get_heating_value_mass_weights to match the mass-basis API.
+
+        Returns:
+            Tuple of (HHV, LHV) in MJ/kg plus the names of components
+            excluded for lack of data (zero-fraction and inert components
+            with legitimate zero values are NOT listed).
         """
         weights = self._get_heating_value_mass_weights(mixture)
         total_hhv = 0.0
         total_lhv = 0.0
+        missing: List[str] = []
         missing_api_logged = False
         
         for component in mixture.components:
@@ -1270,6 +1528,7 @@ class ThermoCalculator:
                     if not missing_api_logged:
                         self.logger.info("CoolProp AbstractState has no per-component HHVmass/LHVmass API")
                         missing_api_logged = True
+                    missing.append(component.name)
                     continue
                 
                 hhv = state.HHVmass() / 1e6
@@ -1291,6 +1550,7 @@ class ThermoCalculator:
                     f"Could not get heating values for {component.name}: {e}. "
                     "Using 0 contribution."
                 )
+                missing.append(component.name)
                 continue
         
         if total_hhv < 1e-6:
@@ -1298,12 +1558,12 @@ class ThermoCalculator:
                 message="No combustible components with heating value data"
             )
             
-        return total_hhv, total_lhv
+        return total_hhv, total_lhv, missing
     
     def _calculate_heating_values_reference(
         self,
         mixture: GasMixture
-    ) -> Tuple[float, float]:
+    ) -> Tuple[float, float, List[str]]:
         """
         Calculate heating values using reference database.
         
@@ -1311,12 +1571,14 @@ class ThermoCalculator:
             mixture: Gas mixture
             
         Returns:
-            Tuple of (HHV, LHV) in MJ/kg
+            Tuple of (HHV, LHV) in MJ/kg plus names of components absent
+            from the database (their contribution is silently zero).
         """
         weights = self._get_heating_value_mass_weights(mixture)
         total_hhv = 0.0
         total_lhv = 0.0
         components_found = 0
+        missing: List[str] = []
         
         for component in mixture.components:
             component_name = GasMixture._format_gas_name_for_coolprop(component.name)
@@ -1334,6 +1596,7 @@ class ThermoCalculator:
                     f"HHV={hhv:.2f}, LHV={lhv:.2f} MJ/kg, weight={weight:.6f}"
                 )
             else:
+                missing.append(component.name)
                 self.logger.warning(
                     f"No reference heating values for {component.name}"
                 )
@@ -1353,7 +1616,7 @@ class ThermoCalculator:
             f"LHV={total_lhv:.4f} MJ/kg ({components_found}/{len(mixture.components)} components found)"
         )
         
-        return total_hhv, total_lhv
+        return total_hhv, total_lhv, missing
 
     def _get_heating_value_mass_weights(self, mixture: GasMixture) -> dict:
         """
@@ -1371,11 +1634,11 @@ class ThermoCalculator:
         for component in mixture.components:
             component_name = GasMixture._format_gas_name_for_coolprop(component.name)
             try:
-                molar_mass = CP.PropsSI("M", component_name)
-            except Exception:
-                state = CP.AbstractState("HEOS", component_name)
-                molar_mass = state.molar_mass()
-
+                molar_mass = self._get_molar_mass(component_name)
+            except ThermoCalculationError as e:
+                raise HeatingValueError(
+                    message=f"Could not convert molar fractions to mass fractions ({e})"
+                )
             weighted_mass = component.to_decimal() * molar_mass
             weighted_masses[component.name] = weighted_mass
             total += weighted_mass
@@ -1394,7 +1657,8 @@ class ThermoCalculator:
         lhv_mass: float,
         rho_std: float,
         sg: Optional[float],
-        method: str
+        method: str,
+        missing: Optional[List[str]] = None
     ) -> HeatingValues:
         """Package heating values into result model.
 
@@ -1404,6 +1668,7 @@ class ThermoCalculator:
             rho_std: Standard density (kg/Sm³)
             sg: Specific gravity (may be None)
             method: Calculation method description
+            missing: Names of components excluded for lack of data
         """
         hhv_vol = hhv_mass * rho_std
         lhv_vol = lhv_mass * rho_std
@@ -1422,7 +1687,8 @@ class ThermoCalculator:
             lhv_volume=lhv_vol,
             wobbe_index=wobbe,
             hhv_btu_scf=hhv_btu_scf,
-            calculation_method=method
+            calculation_method=method,
+            missing_components=list(missing or [])
         )
     
     def _calculate_volume_conversion(
@@ -1449,22 +1715,45 @@ class ThermoCalculator:
         mass = rho_actual * volume_actual  # kg
         volume_std = mass / rho_std  # Sm³
         
-        # Calculate Normal Volume (NCM) @ 0°C, 1 atm
+        # Calculate Normal Volume (NCM) @ 0°C, 1 atm with backend fallback.
+        # NeqSim backends are not supported by CoolProp's _create_state, and
+        # HEOS may be incompatible with heavy components (often the reason a
+        # user picked NeqSim). Instead of forcing HEOS and reporting a bogus
+        # "condensation" error, walk the [selected, SRK, PR, HEOS] chain.
         volume_norm = None
         error_msg = None
-        try:
-            # Create state at Normal conditions
-            state_norm = self._create_state(
-                mixture, 
-                config.T_NORMAL, 
-                config.P_NORMAL, 
-                backend
+        if self._is_neqsim_backend(backend):
+            first = "SRK" if mixture.check_heos_compatibility() else "HEOS"
+            norm_backends = [first, "SRK", "PR", "HEOS"]
+        else:
+            norm_backends = [backend, "SRK", "PR", "HEOS"]
+
+        norm_backends = list(dict.fromkeys(norm_backends))
+
+        last_err: Optional[Exception] = None
+        for norm_backend in norm_backends:
+            try:
+                state_norm = self._create_state(
+                    mixture,
+                    config.T_NORMAL,
+                    config.P_NORMAL,
+                    norm_backend,
+                )
+                rho_norm = state_norm.rhomass()
+                norm_val = mass / rho_norm
+                if norm_val is not None and math.isfinite(norm_val) and norm_val > 0:
+                    volume_norm = norm_val
+                    break
+            except Exception as e:
+                last_err = e
+                self.logger.debug(f"NCM backend {norm_backend} failed: {e}")
+        else:
+            self.logger.warning(f"Failed to calculate NCM volume: {last_err}")
+            error_msg = (
+                "Normal hacim (NCM) hesaplanamadı: seçilen ve yedek "
+                "backend'ler başarısız oldu (0°C'de olası yoğuşma veya "
+                "bileşen uyumsuzluğu)."
             )
-            rho_norm = state_norm.rhomass()
-            volume_norm = mass / rho_norm
-        except Exception as e:
-            self.logger.warning(f"Failed to calculate NCM volume: {e}")
-            error_msg = "0°C'de olası yoğuşma (faz değişimi) veya hesaplama hatası"
         
         return VolumeConversion(
             actual_volume=volume_actual,
@@ -1473,3 +1762,100 @@ class ThermoCalculator:
             normal_volume=volume_norm,
             normal_volume_error=error_msg
         )
+
+
+def check_gas_backend_support(gas_name: str, backend: str) -> tuple:
+    """
+    Check if a single gas component is supported by the given backend.
+
+    Args:
+        gas_name: Display name of the gas (e.g. "Methane", "Cyclopentane").
+        backend: Backend identifier (e.g. "HEOS", "GERG-2008", "neqsim-srk").
+
+    Returns:
+        Tuple of (is_supported: bool, reason: str or None).
+    """
+    coolprop_name = GasMixture._format_gas_name_for_coolprop(gas_name).lower()
+
+    if backend in ("GERG-2008", "AGA8-Detail"):
+        if coolprop_name in AGA8_MAPPING:
+            return True, None
+        return False, "AGA8 standardında tanımlı değil"
+
+    if backend.startswith("neqsim-"):
+        if coolprop_name in NEQSIM_GAS_MAPPING:
+            return True, None
+        return False, "NeqSim veritabanında yok"
+
+    if backend == "HEOS":
+        heos_compatible = [g.lower() for g in config.HEOS_COMPATIBLE_GASES]
+        if coolprop_name in heos_compatible:
+            return True, None
+        return False, "HEOS ikili etkileşim parametresi eksik"
+
+    return True, None
+
+
+def get_unsupported_gases_for_backend(gas_names: list, backend: str) -> list:
+    """
+    Get list of gas display names not supported by the given backend.
+
+    Args:
+        gas_names: List of gas display names.
+        backend: Backend identifier.
+
+    Returns:
+        List of unsupported gas display names.
+    """
+    unsupported = []
+    for name in gas_names:
+        supported, _ = check_gas_backend_support(name, backend)
+        if not supported:
+            unsupported.append(name)
+    return unsupported
+
+
+@lru_cache(maxsize=256)
+def get_cached_molar_mass(cp_name: str) -> float:
+    """Return CoolProp molar mass (kg/mol) with process-wide LRU cache.
+
+    Molar masses are physical constants — caching turns the Molar% <-> Mass%
+    UI toggle from N x PropsSI calls into O(1) lookups after the first call.
+    Raises ThermoCalculationError on invalid values so callers can fall back
+    per-component instead of aborting the whole conversion.
+    """
+    logger = logging.getLogger(__name__)
+    m = None
+    try:
+        m = CP.PropsSI("M", cp_name)
+    except Exception as e:
+        logger.debug(f"PropsSI molar mass failed for {cp_name}: {e}")
+        try:
+            state = CP.AbstractState("HEOS", cp_name)
+            m = state.molar_mass()
+        except Exception as e2:
+            logger.debug(f"AbstractState molar mass failed for {cp_name}: {e2}")
+            m = None
+    if m is not None and math.isfinite(m) and m > 0:
+        return m
+    raise ThermoCalculationError(
+        f"'{cp_name}' için molar kütle hesaplanamadı (CoolProp geçersiz değer döndürdü)."
+    )
+
+
+def prewarm_molar_mass_cache(cp_names: list) -> None:
+    """Warm the molar-mass LRU cache in a daemon thread (non-blocking).
+
+    Call once at startup with the catalog gas list so the first
+    Molar% <-> Kütlesel% toggle is already instant.
+    """
+    import threading
+
+    def _warm():
+        for name in cp_names:
+            try:
+                get_cached_molar_mass(name)
+            except Exception:
+                continue
+
+    threading.Thread(target=_warm, name="molar-mass-prewarm", daemon=True).start()

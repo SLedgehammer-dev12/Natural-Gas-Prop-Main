@@ -1,0 +1,297 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "name": "natural-gas-prop-main",
+  "version": "1.9.0",
+  "updated_at": "2026-12-01T23:50:00+03:00",
+  "commit_hash": "03cee19",
+  "staleness_threshold_days": 7,
+  "freshness_score": 100,
+  "metrics": {
+    "total_tracked_files": 200,
+    "total_lines_approx": 28000,
+    "languages": {
+      "python": {
+        "files": 78,
+        "lines": 18972
+      },
+      "kotlin": {
+        "files": 17,
+        "lines": 2450
+      },
+      "spec": {
+        "files": 18,
+        "lines": 958
+      },
+      "markdown": {
+        "files": 6,
+        "lines": 1543
+      },
+      "gradle_kts": {
+        "files": 3,
+        "lines": 420
+      },
+      "config_json_toml_txt": {
+        "files": 10,
+        "lines": 680
+      }
+    },
+    "focus_areas": {
+      "source": 30,
+      "tests": 45,
+      "mobile": 73,
+      "build_spec": 1,
+      "docs": 6,
+      "scripts": 3,
+      "assets": 4,
+      "ci_cd": 3,
+      "debug_artifacts_tracked": 0,
+      "legacy_specs": 17
+    }
+  },
+  "entry_points": [
+    {
+      "path": "run_app.py",
+      "type": "launcher_script",
+      "role": "Primary desktop bootstrap script with diagnostic boot logging and crash dialog fallback",
+      "upstream": "Desktop shortcut / user double-click",
+      "downstream": "natural_gas_main.main:main"
+    },
+    {
+      "path": "natural_gas_main/main.py",
+      "type": "runner_function",
+      "role": "Application runner initializing logging, ThermoApp GUI instance, and Tkinter mainloop",
+      "upstream": "run_app.py, natural_gas_main/__main__.py, CLI console script",
+      "downstream": "natural_gas_main.ui.app:ThermoApp"
+    },
+    {
+      "path": "natural_gas_main/__main__.py",
+      "type": "cli_entry",
+      "role": "Enables command-line package execution via python -m natural_gas_main",
+      "upstream": "Python CLI invocation",
+      "downstream": "natural_gas_main.main:main"
+    },
+    {
+      "path": "Mobile App/app/src/main/java/com/example/naturalgasprop/MainActivity.kt",
+      "type": "mobile_activity",
+      "role": "Android mobile user interface activity coordinating Jetpack Compose and Chaquopy runtime",
+      "upstream": "Android OS Launcher",
+      "downstream": "Chaquopy natural_gas_main core"
+    }
+  ],
+  "core_modules": [
+    {
+      "name": "natural_gas_main.models.calculator",
+      "path": "natural_gas_main/models/calculator.py",
+      "fan_in": 2,
+      "fan_out": 9,
+      "instability": 0.82,
+      "role": "Central calculation orchestrator, phase envelope mixture cache, ThreadPoolExecutor"
+    },
+    {
+      "name": "natural_gas_main.models.neqsim_calculator",
+      "path": "natural_gas_main/models/neqsim_calculator.py",
+      "fan_in": 5,
+      "fan_out": 2,
+      "instability": 0.29,
+      "role": "NeqSim thermodynamic backend supporting 11+ Equations of State"
+    },
+    {
+      "name": "natural_gas_main.models.aga8_calculator",
+      "path": "natural_gas_main/models/aga8_calculator.py",
+      "fan_in": 2,
+      "fan_out": 2,
+      "instability": 0.5,
+      "role": "AGA8-92DC natural gas compressibility standard calculations"
+    },
+    {
+      "name": "natural_gas_main.models.iso6976",
+      "path": "natural_gas_main/models/iso6976.py",
+      "fan_in": 1,
+      "fan_out": 1,
+      "instability": 0.5,
+      "role": "ISO 6976 gross/net calorific values and Wobbe index"
+    },
+    {
+      "name": "natural_gas_main.ui.app",
+      "path": "natural_gas_main/ui/app.py",
+      "fan_in": 1,
+      "fan_out": 11,
+      "instability": 0.92,
+      "role": "Root CustomTkinter application window, menu bar, and calculation queue poller"
+    },
+    {
+      "name": "natural_gas_main.ui.input_panel",
+      "path": "natural_gas_main/ui/input_panel.py",
+      "fan_in": 2,
+      "fan_out": 0,
+      "instability": 0.0,
+      "role": "Input form widgets, 22-component gas table, presets, chromatography matching"
+    },
+    {
+      "name": "natural_gas_main.ui.output_panel",
+      "path": "natural_gas_main/ui/output_panel.py",
+      "fan_in": 2,
+      "fan_out": 1,
+      "instability": 0.33,
+      "role": "Results display, 11 EOS comparison matrix table, Matplotlib phase envelope plot"
+    },
+    {
+      "name": "natural_gas_main.config.settings",
+      "path": "natural_gas_main/config/settings.py",
+      "fan_in": 6,
+      "fan_out": 1,
+      "instability": 0.14,
+      "role": "Global application configuration singleton and default physical constants"
+    }
+  ],
+  "circular_dependencies_count": 0,
+  "external_dependencies": [
+    {
+      "name": "CoolProp",
+      "constraint": ">=7.2.0,<8.0.0",
+      "license": "MIT",
+      "category": "Thermodynamics"
+    },
+    {
+      "name": "numpy",
+      "constraint": ">=1.26.0,<2.0.0",
+      "license": "BSD-3-Clause",
+      "category": "Numerics"
+    },
+    {
+      "name": "pydantic",
+      "constraint": ">=2.0.0",
+      "license": "MIT",
+      "category": "Data Modeling"
+    },
+    {
+      "name": "customtkinter",
+      "constraint": ">=5.2.2",
+      "license": "CC0-1.0",
+      "category": "UI Framework"
+    },
+    {
+      "name": "matplotlib",
+      "constraint": ">=3.10.0",
+      "license": "PSF/BSD",
+      "category": "Plotting"
+    },
+    {
+      "name": "fpdf2",
+      "constraint": ">=2.8.0",
+      "license": "LGPL-3.0",
+      "category": "Report Export"
+    },
+    {
+      "name": "pyaga8",
+      "constraint": ">=0.1.16",
+      "license": "MIT",
+      "category": "Standard AGA8"
+    },
+    {
+      "name": "neqsim",
+      "constraint": ">=3.6.1",
+      "license": "Apache-2.0",
+      "category": "Thermodynamic EOS"
+    },
+    {
+      "name": "openpyxl",
+      "constraint": ">=3.1.0",
+      "license": "MIT",
+      "category": "Excel Export"
+    },
+    {
+      "name": "certifi",
+      "constraint": ">=2024.0.0",
+      "license": "MPL-2.0",
+      "category": "Security / SSL"
+    },
+    {
+      "name": "packaging",
+      "constraint": ">=21.0",
+      "license": "Apache-2.0",
+      "category": "Version Utilities"
+    }
+  ],
+  "change_hotspots": [
+    {
+      "file": "Natural Gas Prop Main.spec",
+      "commits": 31,
+      "bugfixes": 17,
+      "authors": 2,
+      "risk": "High"
+    },
+    {
+      "file": ".github/workflows/build-windows.yml",
+      "commits": 18,
+      "bugfixes": 12,
+      "authors": 2,
+      "risk": "High"
+    },
+    {
+      "file": "version.json",
+      "commits": 20,
+      "bugfixes": 6,
+      "authors": 2,
+      "risk": "Medium"
+    },
+    {
+      "file": "natural_gas_main/config/settings.py",
+      "commits": 19,
+      "bugfixes": 6,
+      "authors": 2,
+      "risk": "Medium"
+    },
+    {
+      "file": "natural_gas_main/models/calculator.py",
+      "commits": 16,
+      "bugfixes": 6,
+      "authors": 2,
+      "risk": "Medium"
+    },
+    {
+      "file": "natural_gas_main/ui/input_panel.py",
+      "commits": 14,
+      "bugfixes": 6,
+      "authors": 2,
+      "risk": "Medium"
+    }
+  ],
+  "logical_coupling": [
+    {
+      "pair": [
+        "version.json",
+        "version_info.txt"
+      ],
+      "co_commits": 19
+    },
+    {
+      "pair": [
+        "natural_gas_main/config/settings.py",
+        "natural_gas_main/ui/dialogs.py"
+      ],
+      "co_commits": 18
+    },
+    {
+      "pair": [
+        "natural_gas_main/config/settings.py",
+        "pyproject.toml"
+      ],
+      "co_commits": 16
+    },
+    {
+      "pair": [
+        "pyproject.toml",
+        "version.json"
+      ],
+      "co_commits": 16
+    }
+  ],
+  "token_estimates": {
+    "level_1_overview": 350,
+    "level_2_module_map": 900,
+    "level_3_full_index": 1850,
+    "raw_codebase_tokens": 120000,
+    "token_reduction_percent": 98.46
+  }
+}

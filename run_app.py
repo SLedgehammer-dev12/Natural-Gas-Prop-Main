@@ -13,8 +13,23 @@ from pathlib import Path
 
 import tempfile as _tempfile
 
-# Write immediate startup marker for debugging
-_STARTUP_LOG = os.path.join(_tempfile.gettempdir(), "ngp_startup.log")
+# Write immediate startup marker in a user-private state directory
+def _startup_log_path() -> str:
+    if os.name == "nt":
+        base = Path(os.environ.get("LOCALAPPDATA", Path.home() / "AppData" / "Local"))
+    elif os.environ.get("XDG_STATE_HOME"):
+        base = Path(os.environ["XDG_STATE_HOME"])
+    else:
+        base = Path.home() / ".local" / "state"
+    log_dir = base / "NaturalGasProp"
+    try:
+        log_dir.mkdir(parents=True, exist_ok=True)
+        return str(log_dir / "ngp_startup.log")
+    except OSError:
+        return os.path.join(_tempfile.mkdtemp(prefix="ngp_"), "ngp_startup.log")
+
+
+_STARTUP_LOG = _startup_log_path()
 try:
     with open(_STARTUP_LOG, "w") as f:
         f.write(f"BOOT: Natural Gas Prop Main\n")

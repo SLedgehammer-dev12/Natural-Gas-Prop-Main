@@ -91,22 +91,25 @@ def calculate_aga8(
         method = "AGA8-Detail"
 
     comp = pyaga8.Composition()
+    mole_fractions = mixture.to_molar_fractions()
 
     sum_fractions = 0.0
     mapped_count = 0
     unmapped_gases = []
-    for gas in mixture.components:
-        coolprop_name = mixture._format_gas_name_for_coolprop(gas.name).lower()
+    mapped_aga8_names = []
+    for gas_name, val in mole_fractions.items():
+        coolprop_name = mixture._format_gas_name_for_coolprop(gas_name).lower()
         aga8_name = AGA8_MAPPING.get(coolprop_name)
         if aga8_name:
-            val = gas.fraction / 100.0
-            setattr(comp, aga8_name, val)
+            setattr(comp, aga8_name, getattr(comp, aga8_name, 0.0) + val)
             sum_fractions += val
             mapped_count += 1
+            if aga8_name not in mapped_aga8_names:
+                mapped_aga8_names.append(aga8_name)
         else:
-            unmapped_gases.append(gas.name)
+            unmapped_gases.append(gas_name)
             logger.warning(
-                f"Bileşen {gas.name} AGA8 standardında desteklenmiyor. Yoksayılıyor."
+                f"Bileşen {gas_name} AGA8 standardında desteklenmiyor. Yoksayılıyor."
             )
 
     if sum_fractions < 0.95:
@@ -123,12 +126,9 @@ def calculate_aga8(
         # Do NOT raise — rescale below like the normal 1e-5 path
 
     if abs(sum_fractions - 1.0) > 1e-5:
-        for gas in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(gas.name).lower()
-            aga8_name = AGA8_MAPPING.get(coolprop_name)
-            if aga8_name:
-                current = getattr(comp, aga8_name)
-                setattr(comp, aga8_name, current / sum_fractions)
+        for aga8_name in mapped_aga8_names:
+            current = getattr(comp, aga8_name)
+            setattr(comp, aga8_name, current / sum_fractions)
 
     engine = pyaga8.Gerg2008() if method == "GERG-2008" else pyaga8.Detail()
     try:
@@ -141,12 +141,20 @@ def calculate_aga8(
 
     # Redirect fd 2 to suppress Rust panic messages from pyaga8.
     # os.dup2 is process-wide, so the whole block is guarded by a lock to keep
-    # other threads' error streams intact.
+    # other threads' error streams intact. Guard os.dup(2) for --noconsole GUI builds.
     with _AGA8_CALC_LOCK:
-        old_fd = os.dup(2)
-        devnull_fd = os.open(os.devnull, os.O_WRONLY)
-        os.dup2(devnull_fd, 2)
-        os.close(devnull_fd)
+        old_fd = None
+        try:
+            old_fd = os.dup(2)
+            devnull_fd = os.open(os.devnull, os.O_WRONLY)
+            try:
+                os.dup2(devnull_fd, 2)
+            finally:
+                os.close(devnull_fd)
+        except OSError:
+            if old_fd is not None:
+                os.close(old_fd)
+                old_fd = None
         try:
             if method == "GERG-2008":
                 engine.calc_density(0)
@@ -159,8 +167,11 @@ def calculate_aga8(
                 f"T={temperature_k} K, P={pressure_pa} Pa: {e}"
             ) from e
         finally:
-            os.dup2(old_fd, 2)
-            os.close(old_fd)
+            if old_fd is not None:
+                try:
+                    os.dup2(old_fd, 2)
+                finally:
+                    os.close(old_fd)
 
     return ActualConditionResults(
         temperature=temperature_k,

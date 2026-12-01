@@ -19,6 +19,7 @@ Usage:
 from __future__ import annotations
 
 import argparse
+import filecmp
 import shutil
 import sys
 from pathlib import Path
@@ -31,6 +32,7 @@ DEFAULT_TARGET = (
     / "src"
     / "main"
     / "python"
+    / "natural_gas_main"
 )
 
 # Desktop-only code that must never be shipped to Android.
@@ -38,20 +40,33 @@ EXCLUDED_SUBDIRS = {"ui"}
 EXCLUDED_FILES = {"main.py", "__main__.py"}
 
 
-def sync(source: Path, target: Path, dry_run: bool = False) -> int:
-    """Copy core .py files from the desktop package into the mobile source dir."""
-    if not source.is_dir():
-        print(f"HATA: Kaynak paket bulunamadı: {source}")
-        return 1
-
-    copied = 0
+def _iter_desktop_core(source: Path):
     for py_file in sorted(source.rglob("*.py")):
         rel = py_file.relative_to(source)
         if any(part in EXCLUDED_SUBDIRS for part in rel.parts):
             continue
         if rel.parts[-1] in EXCLUDED_FILES:
             continue
+        yield rel, py_file
+
+
+def sync(source: Path, target: Path, dry_run: bool = False, check: bool = False) -> int:
+    """Copy core .py files from the desktop package into the mobile source dir."""
+    if not source.is_dir():
+        print(f"HATA: Kaynak paket bulunamadı: {source}")
+        return 1
+
+    expected_rels = set()
+    copied = 0
+    drift = []
+
+    for rel, py_file in _iter_desktop_core(source):
+        expected_rels.add(rel)
         dest = target / rel
+        if check:
+            if not dest.exists() or not filecmp.cmp(py_file, dest, shallow=False):
+                drift.append(str(rel))
+            continue
         if dry_run:
             print(f"[dry-run] {rel} -> {dest}")
             copied += 1
@@ -59,6 +74,32 @@ def sync(source: Path, target: Path, dry_run: bool = False) -> int:
         dest.parent.mkdir(parents=True, exist_ok=True)
         shutil.copy2(py_file, dest)
         copied += 1
+
+    # Detect / prune orphaned .py files in target
+    orphans = []
+    if target.is_dir():
+        for existing in sorted(target.rglob("*.py")):
+            if "__pycache__" in existing.parts:
+                continue
+            rel = existing.relative_to(target)
+            if rel not in expected_rels:
+                orphans.append(existing)
+
+    if check:
+        if drift or orphans:
+            if drift:
+                print(f"Senkron kayması (farklı/eksik): {drift}")
+            if orphans:
+                print(f"Mobilde yetim dosyalar: {[str(o.relative_to(target)) for o in orphans]}")
+            return 1
+        print(f"Mobil çekirdek güncel ({len(expected_rels)} dosya).")
+        return 0
+
+    for orphan in orphans:
+        if dry_run:
+            print(f"[dry-run] remove orphan: {orphan.relative_to(target)}")
+        else:
+            orphan.unlink()
 
     print(
         f"Senkronize edildi: {copied} dosya {'(dry-run)' if dry_run else ''} -> {target}"
@@ -79,8 +120,13 @@ def main(argv=None) -> int:
         action="store_true",
         help="Kopyalamadan yalnızca kopyalanacak dosyaları listele",
     )
+    parser.add_argument(
+        "--check",
+        action="store_true",
+        help="Senkronizasyon durumunu doğrula; fark varsa sıfır olmayan çıkış kodu dön",
+    )
     args = parser.parse_args(argv)
-    return sync(DESKTOP_PKG, args.target, dry_run=args.dry_run)
+    return sync(DESKTOP_PKG, args.target, dry_run=args.dry_run, check=args.check)
 
 
 if __name__ == "__main__":

@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.naturalgasprop"
         minSdk = 26
         targetSdk = 36
-        versionCode = 172
-        versionName = "1.7.2"
+        versionCode = 190
+        versionName = "1.9.0"
         
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")
@@ -22,8 +22,7 @@ android {
 
     buildTypes {
         release {
-            isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            isMinifyEnabled = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
         }
     }
@@ -50,10 +49,14 @@ android {
 chaquopy {
     defaultConfig {
         version = "3.13"
-        buildPython("/Library/Frameworks/Python.framework/Versions/3.13/bin/python3")
+        val customPython = providers.gradleProperty("pythonBin").orNull
+            ?: System.getenv("PYTHON_BIN")
+        if (!customPython.isNullOrBlank()) {
+            buildPython(customPython)
+        }
         pip {
-            install("fpdf2>=2.8.0")
-            install("packaging>=21.0")
+            install("fpdf2>=2.8.0,<3.0.0")
+            install("packaging>=21.0,<27.0")
         }
     }
 }

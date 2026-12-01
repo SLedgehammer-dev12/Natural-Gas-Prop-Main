@@ -12,42 +12,86 @@ from __future__ import annotations
 
 import logging
 import math
-from typing import Dict, Optional, Tuple
+import os
+import shutil
+import sys as _sys
+from typing import Any, Dict, Optional, Tuple
 
 from natural_gas_main.models.calculation_result import ActualConditionResults, TransportProperties
 from natural_gas_main.core.exceptions import BackendNotAvailableError
 
 NEQSIM_AVAILABLE = False
-_jneqsim = None
+_jneqsim: Any = None
 
+
+def _detect_java_home() -> Optional[str]:
+    """Detect Java home directory without glob/wildcard (AV-safe).
+
+    Priority:
+    1. JAVA_HOME environment variable
+    2. java on PATH via shutil.which()
+    3. Known fixed installation directories (explicit paths, no glob)
+
+    Returns:
+        Path to Java home directory, or None if not found.
+    """
+    java_exe = "java.exe" if _sys.platform == "win32" else "java"
+
+    java_home = os.environ.get("JAVA_HOME", "")
+    if java_home and os.path.isfile(os.path.join(java_home, "bin", java_exe)):
+        return java_home
+
+    java_bin = shutil.which("java")
+    if java_bin:
+        java_real = os.path.realpath(java_bin)
+        return os.path.dirname(os.path.dirname(java_real))
+
+    if _sys.platform == "win32":
+        # Fixed known paths – no glob, no wildcard
+        known = [
+            _sys.prefix,
+            os.path.expandvars(r"%ProgramFiles%\Eclipse Adoptium\jdk-21.0.7+7-hotspot"),
+            os.path.expandvars(r"%ProgramFiles%\Java\jdk-21"),
+        ]
+    else:
+        known = [
+            "/usr/lib/jvm/java-21-openjdk",
+            "/usr/lib/jvm/java-17-openjdk",
+            "/Library/Java/JavaVirtualMachines/temurin-21.jdk/Contents/Home",
+            "/Library/Java/JavaVirtualMachines/temurin-17.jdk/Contents/Home",
+        ]
+
+    for path in known:
+        if path and os.path.isfile(os.path.join(path, "bin", java_exe)):
+            return path
+
+    return None
+
+
+# Attempt to import NeqSim and start JVM
 try:
-    import os
-    # Detect Chaquopy environment by trying to import the java module
-    try:
-        from java import jclass
-        class NeqSimJavaWrapper:
-            def __init__(self, prefix="org.neqsim"):
-                self._prefix = prefix
-            def __getattr__(self, name):
-                path = f"{self._prefix}.{name}"
-                # If name starts with capital letter, it is a Java Class name in NeqSim
-                if name and name[0].isupper():
-                    return jclass(path)
-                return NeqSimJavaWrapper(path)
-        
-        _jneqsim = NeqSimJavaWrapper()
-        NEQSIM_AVAILABLE = True
-        logging.getLogger(__name__).info("NeqSim Android (Chaquopy) wrapper'ı başarıyla başlatıldı")
-    except ImportError:
-        # Fallback to desktop neqsim python package
-        from neqsim import jneqsim as _jneqsim
-        NEQSIM_AVAILABLE = True
-        logging.getLogger(__name__).info("NeqSim Masaüstü başarıyla yüklendi")
-except ImportError as e:
-    logging.getLogger(__name__).error(f"NeqSim içe aktarılamadı: {e}")
-except Exception as e:
-    logging.getLogger(__name__).error(f"NeqSim JVM başlatılamadı: {e}")
+    java_home = _detect_java_home()
+    if java_home:
+        os.environ.setdefault("JAVA_HOME", java_home)
+        os.environ.setdefault("PATH", os.environ.get("PATH", "") + os.pathsep + os.path.join(java_home, "bin"))
 
+    from neqsim import jneqsim as _jneqsim
+
+    if getattr(_sys, 'frozen', False):
+        _meipass = getattr(_sys, "_MEIPASS", None)
+        _jar_dir = os.path.join(_meipass, "neqsim", "lib") if _meipass else ""
+        if _jar_dir and os.path.isdir(_jar_dir):
+            import jpype as _jp
+            for _f in sorted(os.listdir(_jar_dir)):
+                if _f.endswith('.jar'):
+                    _jp.addClassPath(os.path.join(_jar_dir, _f))
+
+    NEQSIM_AVAILABLE = True
+    logging.getLogger(__name__).info("NeqSim başarıyla yüklendi")
+except ImportError as e:
+    logging.getLogger(__name__).warning(f"NeqSim içe aktarılamadı (Java yoksa normal): {e}")
+except Exception as e:
+    logging.getLogger(__name__).warning(f"NeqSim JVM başlatılamadı: {e}")
 
 NEQSIM_GAS_MAPPING: Dict[str, str] = {
     "methane": "methane",
@@ -55,9 +99,9 @@ NEQSIM_GAS_MAPPING: Dict[str, str] = {
     "n-propane": "propane",
     "propane": "propane",
     "n-butane": "n-butane",
-    "isobutane": "isobutane",
+    "isobutane": "i-butane",
     "n-pentane": "n-pentane",
-    "isopentane": "isopentane",
+    "isopentane": "i-pentane",
     "neopentane": "neopentane",
     "n-hexane": "n-hexane",
     "isohexane": "2-methylpentane",
@@ -96,8 +140,8 @@ NEQSIM_GAS_MAPPING: Dict[str, str] = {
     "cis-2-butene": "cis-2-butene",
     "trans-2-butene": "trans-2-butene",
     "cyclopropane": "cyclopropane",
-    "cyclopentane": "cyclopentane",
-    "cyclohexane": "cyclohexane",
+    "cyclopentane": "c-C5",
+    "cyclohexane": "c-hexane",
     "ammonia": "ammonia",
     "neon": "neon",
     "krypton": "krypton",
@@ -107,7 +151,7 @@ NEQSIM_GAS_MAPPING: Dict[str, str] = {
 NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     "neqsim-srk": {
         "class": "SystemSrkEos",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "SRK Ailesi",
         "desc": "Soave-Redlich-Kwong (standart)",
         "multiphase": False,
@@ -115,7 +159,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-srk-peneloux": {
         "class": "SystemSrkPenelouxEos",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "SRK Ailesi",
         "desc": "SRK + Peneloux hacim düzeltmesi (iyi sıvı yoğunluğu)",
         "multiphase": False,
@@ -123,7 +167,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-srk-mc": {
         "class": "SystemSrkMathiasCopeman",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "SRK Ailesi",
         "desc": "SRK + Mathias-Copeman alpha (polar bileşenler)",
         "multiphase": False,
@@ -131,7 +175,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-srk-twucoon": {
         "class": "SystemSrkTwuCoon",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "SRK Ailesi",
         "desc": "SRK + Twu-Coon alpha (süperkritik)",
         "multiphase": False,
@@ -139,7 +183,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-pr": {
         "class": "SystemPrEos",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "PR Ailesi",
         "desc": "Peng-Robinson (standart)",
         "multiphase": False,
@@ -147,7 +191,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-pr-mc": {
         "class": "SystemPrMathiasCopeman",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "PR Ailesi",
         "desc": "PR + Mathias-Copeman alpha",
         "multiphase": False,
@@ -155,7 +199,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-pr-twucoon": {
         "class": "SystemPrTwuCoon",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "PR Ailesi",
         "desc": "PR + Twu-Coon alpha (süperkritik)",
         "multiphase": False,
@@ -163,7 +207,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-pr-danesh": {
         "class": "SystemPrDanesh",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "PR Ailesi",
         "desc": "PR + Danesh düzeltmesi (rezervuar)",
         "multiphase": False,
@@ -220,7 +264,7 @@ NEQSIM_EOS_REGISTRY: Dict[str, Dict] = {
     },
     "neqsim-umrpru": {
         "class": "SystemUMRPRUMCEos",
-        "mixing": "classic",
+        "mixing": "no",
         "group": "Tahminsel",
         "desc": "UMR-PRU - tahminsel, etkileşim parametresi gerekmez",
         "multiphase": False,
@@ -288,10 +332,10 @@ def calculate_neqsim(
     try:
         fluid = eos_cls(temperature_k, pressure_pa / 1e5)
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, fraction_decimal in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            fraction_decimal = comp.fraction / 100.0
             try:
                 fluid.addComponent(neqsim_name, fraction_decimal)
             except Exception as exc:
@@ -302,8 +346,11 @@ def calculate_neqsim(
                     raise ValueError(
                         f"Referans EOS '{method}' '{neqsim_name}' desteklemiyor."
                     )
+                raise ValueError(
+                    f"NeqSim '{method}' '{neqsim_name}' bileşenini desteklemiyor: {exc}"
+                ) from exc
 
-        if mixing_rule is not None:
+        if mixing_rule is not None and mixing_rule != "no":
             try:
                 fluid.setMixingRule(mixing_rule)
             except Exception as exc:
@@ -392,7 +439,10 @@ def calculate_neqsim(
             logger.debug(f"thermal conductivity extraction failed: {exc}")
 
         try:
-            jt = float(phase.getJouleThomsonCoefficient())
+            try:
+                jt = float(phase.getJouleThomsonCoefficient("K/Pa"))
+            except TypeError:
+                jt = float(phase.getJouleThomsonCoefficient()) / 1e5
             transport.joule_thomson_coefficient = jt
         except Exception as exc:
             logger.debug(f"Joule-Thomson extraction failed: {exc}")
@@ -439,13 +489,18 @@ def calculate_neqsim(
         raise RuntimeError(f"NeqSim {method} başarısız: {e}")
 
 
-def get_neqsim_iso6976(mixture, temperature_ref_k: float = 288.15) -> Optional[Dict[str, float]]:
+def get_neqsim_iso6976(
+    mixture,
+    temperature_ref_k: float = 288.15,
+    pressure_bara: float = 1.01325,
+) -> Optional[Dict[str, float]]:
     """
     Calculate ISO 6976 gas quality parameters using NeqSim.
 
     Args:
         mixture: GasMixture instance.
         temperature_ref_k: Reference temperature in Kelvin (default 288.15 = 15C).
+        pressure_bara: Reference pressure in bara (default 1.01325).
 
     Returns:
         Dict with keys: gcv_kj_m3, lcv_kj_m3, wobbe_kj_m3, relative_density,
@@ -459,19 +514,22 @@ def get_neqsim_iso6976(mixture, temperature_ref_k: float = 288.15) -> Optional[D
     try:
         from neqsim.thermo import fluid as nqfluid, TPflash as nqTPflash
 
-        nqf = nqfluid("gerg2008")
+        nqf = nqfluid("gerg-2008")
         nqf.setTemperature(temperature_ref_k - 273.15, "C")
-        nqf.setPressure(1.01325, "bara")
+        nqf.setPressure(pressure_bara, "bara")
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, frac_dec in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            nqf.addComponent(neqsim_name, comp.fraction, "mol/sec")
+            nqf.addComponent(neqsim_name, frac_dec * 100.0, "mol/sec")
 
-        nqf.setMixingRule("classic")
         nqTPflash(nqf)
 
-        gas_system = nqf.getSystem()
+        try:
+            gas_system = nqf.getSystem()
+        except AttributeError:
+            gas_system = nqf
         t_ref_c = round(temperature_ref_k - 273.15, 2)
         iso = _jneqsim.standards.gasquality.Standard_ISO6976(gas_system, t_ref_c, t_ref_c, "volume")
         iso.calculate()
@@ -510,14 +568,22 @@ def get_neqsim_hydrate_temperature(
     if not NEQSIM_AVAILABLE:
         return None
 
+    has_water = any(
+        c.name.strip().lower() in ("water", "h2o", "su")
+        for c in mixture.components
+    )
+    if not has_water:
+        return None
+
     logger = logging.getLogger(__name__)
     try:
         fluid = _jneqsim.thermo.system.SystemSrkCPAstatoil(temperature_k, pressure_pa / 1e5)
 
-        for comp in mixture.components:
-            coolprop_name = mixture._format_gas_name_for_coolprop(comp.name).lower()
+        mole_fractions = mixture.to_molar_fractions()
+        for comp_name, frac_dec in mole_fractions.items():
+            coolprop_name = mixture._format_gas_name_for_coolprop(comp_name).lower()
             neqsim_name = _get_neqsim_gas_name(coolprop_name)
-            fluid.addComponent(neqsim_name, comp.fraction / 100.0)
+            fluid.addComponent(neqsim_name, frac_dec)
 
         fluid.setMixingRule(10)
         fluid.setMultiPhaseCheck(True)

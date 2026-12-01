@@ -1,20 +1,10 @@
-name: Build & Release
+name: Build & Release (Manual Dispatch)
 
 on:
-  push:
-    branches: [main]
-    paths:
-      - 'version.json'
-      - 'version_info.txt'
-      - 'pyproject.toml'
-      - 'natural_gas_main/**'
-      - 'run_app.py'
-      - 'hooks/**'
-      - 'Natural Gas Prop Main*.spec'
   workflow_dispatch:
 
 permissions:
-  contents: write
+  contents: read
 
 jobs:
   build-windows:
@@ -22,10 +12,10 @@ jobs:
     outputs:
       version: ${{ steps.read_version.outputs.version }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
@@ -33,32 +23,30 @@ jobs:
         shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install wheel setuptools
-          pip install CoolProp numpy pydantic customtkinter matplotlib fpdf2 pyaga8 packaging
-          pip install neqsim
-          pip install pyinstaller pyinstaller-hooks-contrib
+          python -m pip install -r requirements.txt
+          python -m pip install -e . --no-deps
+          python -m pip install pyinstaller pytest pytest-cov
+          python -m pip check
+
+      - name: Run tests
+        shell: pwsh
+        run: python -m pytest tests/ -k "not ui and not neqsim" -q
 
       - name: Build onedir
         shell: pwsh
         run: |
-          pyinstaller "Natural Gas Prop Main.spec" --clean
+          pyinstaller "Natural Gas Prop Main.spec" --clean --noconfirm
           $dir = Get-ChildItem "dist\Natural Gas Prop Main v*" -Directory | Select-Object -First 1
           $zip = "dist\Natural-Gas-Prop-win64.zip"
           Compress-Archive -Path "$($dir.FullName)\*" -DestinationPath $zip -Force
-
-      - name: Build onefile
-        shell: pwsh
-        run: |
-          pyinstaller "Natural Gas Prop Main onefile.spec" --clean
-          $exe = Get-ChildItem "dist\*.exe" | Select-Object -First 1
-          Copy-Item $exe.FullName "dist\Natural Gas Prop.exe" -Force
 
       - name: Read version
         id: read_version
         shell: pwsh
         run: |
           $v = (Get-Content version.json | ConvertFrom-Json).version
-          echo "version=$v" >> $env:GITHUB_OUTPUT
+          if ($v -notmatch '^v[0-9]+\.[0-9]+\.[0-9]+$') { throw "Invalid version.json version: $v" }
+          "version=$v" | Out-File -FilePath $env:GITHUB_OUTPUT -Encoding utf8 -Append
 
       - name: Upload onedir
         uses: actions/upload-artifact@v4
@@ -66,47 +54,43 @@ jobs:
           name: windows-onedir
           path: dist/Natural-Gas-Prop-win64.zip
 
-      - name: Upload onefile
-        uses: actions/upload-artifact@v4
-        with:
-          name: windows-onefile
-          path: dist/Natural Gas Prop.exe
-
   build-macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
 
       - name: Install dependencies
         run: |
           python3 -m pip install --upgrade pip
-          pip3 install wheel setuptools
-          pip3 install CoolProp numpy pydantic customtkinter matplotlib fpdf2 pyaga8 packaging
-          pip3 install neqsim
-          pip3 install pyinstaller pyinstaller-hooks-contrib
+          python3 -m pip install -r requirements.txt
+          python3 -m pip install -e . --no-deps
+          python3 -m pip install pyinstaller pytest pytest-cov
+          python3 -m pip check
+
+      - name: Run tests
+        run: python3 -m pytest tests/ -k "not ui and not neqsim" -q
 
       - name: Build macOS .app
         run: |
-          pyinstaller "Natural Gas Prop Main.spec" --clean
+          pyinstaller "Natural Gas Prop Main.spec" --clean --noconfirm
           ls -la dist/
 
       - name: Create .dmg
         run: |
           APP_DIR=$(ls -d dist/*.app 2>/dev/null | head -1)
-          if [ -n "$APP_DIR" ]; then
+          if [ -d "$APP_DIR" ]; then
             DMG_NAME="dist/Natural-Gas-Prop.dmg"
             hdiutil create -volname "Natural Gas Prop" \
               -srcfolder "$APP_DIR" \
-              -ov "$DMG_NAME"
-            ls -la "$DMG_NAME"
+              -ov -format UDZO "$DMG_NAME"
           else
-            echo "No .app found"
-            ls -la dist/
+            echo "::error::No .app found"
+            exit 1
           fi
 
       - name: Upload .dmg
@@ -114,25 +98,17 @@ jobs:
         with:
           name: macos-dmg
           path: dist/*.dmg
-          if-no-files-found: warn
 
   release:
     needs: [build-windows, build-macos]
     runs-on: ubuntu-latest
-    if: |
-      (github.event_name == 'push' && contains(github.event.head_commit.message, 'version bump')) ||
-      github.event_name == 'workflow_dispatch'
+    permissions:
+      contents: write
     steps:
       - name: Download windows-onedir
         uses: actions/download-artifact@v4
         with:
           name: windows-onedir
-          path: dist
-
-      - name: Download windows-onefile
-        uses: actions/download-artifact@v4
-        with:
-          name: windows-onefile
           path: dist
 
       - name: Download macos-dmg
@@ -142,16 +118,14 @@ jobs:
           path: dist
 
       - name: Rename assets
+        env:
+          VERSION: ${{ needs.build-windows.outputs.version }}
         run: |
           mkdir -p out
-          VERSION="${{ needs.build-windows.outputs.version }}"
-          # Windows
-          cp "dist/Natural Gas Prop.exe" "out/Natural Gas Prop ${VERSION}.exe" 2>/dev/null || true
-          cp dist/Natural-Gas-Prop-win64.zip "out/Natural Gas Prop ${VERSION} (Windows).zip" 2>/dev/null || true
-          # macOS
+          cp dist/Natural-Gas-Prop-win64.zip "out/Natural-Gas-Prop-${VERSION}-win64-folder.zip" 2>/dev/null || true
           DMG=$(ls dist/*.dmg 2>/dev/null | head -1)
           if [ -n "$DMG" ]; then
-            cp "$DMG" "out/Natural Gas Prop ${VERSION}.dmg" 2>/dev/null || true
+            cp "$DMG" "out/Natural-Gas-Prop-${VERSION}.dmg" 2>/dev/null || true
           fi
           ls -la out/
 

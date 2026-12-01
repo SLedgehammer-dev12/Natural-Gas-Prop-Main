@@ -6,11 +6,14 @@ Skips when no display is available (CI/headless environments). The shared
 """
 
 import pytest
+from tests.conftest import requires_tk
 
 
+@pytest.mark.ui
 class TestGuiSmoke:
     """Smoke tests that do not require user interaction."""
 
+    @requires_tk
     def test_thermo_app_creates_successfully(self):
         from natural_gas_main.ui.app import ThermoApp
 
@@ -38,6 +41,7 @@ class TestGuiSmoke:
         assert hasattr(panel, "results_tree")
         assert hasattr(panel, "kpis")
 
+    @requires_tk
     def test_app_has_required_widgets(self):
         from natural_gas_main.ui.app import ThermoApp
 

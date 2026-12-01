@@ -63,7 +63,8 @@ class UpdateChecker:
                     self.logger.warning(f"Update check failed: {msg}")
                     return False, None, msg
 
-                data = json.loads(response.read().decode("utf-8"))
+                raw_bytes = response.read(65536)
+                data = json.loads(raw_bytes.decode("utf-8"))
                 remote_version = data.get("version")
                 if not remote_version:
                     return False, None, "Sürüm bilgisi okunamadı."
@@ -106,16 +107,21 @@ class UpdateChecker:
 
     @staticmethod
     def _validate_url(url: str) -> bool:
-        """Validate that a URL points to GitHub (defense-in-depth)."""
+        """Validate that a URL uses HTTPS and points to this project's GitHub repository."""
         if not url:
             return False
         try:
             parsed = urllib.parse.urlparse(url)
-            return parsed.netloc in ("github.com", "www.github.com")
+            expected_prefix = f"/{config.REPO_USER}/{config.REPO_NAME}/"
+            return (
+                parsed.scheme == "https"
+                and parsed.netloc in ("github.com", "www.github.com")
+                and parsed.path.startswith(expected_prefix)
+            )
         except Exception:
             return False
 
-    def open_download_page(self, url: str = None):
+    def open_download_page(self, url: Optional[str] = None):
         """Open the download/repo page in browser (only allows GitHub URLs)."""
         target_url = url or config.REPO_URL
         if target_url and not self._validate_url(target_url):

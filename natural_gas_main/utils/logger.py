@@ -13,7 +13,7 @@ from typing import Optional
 from natural_gas_main.config.settings import config
 
 
-def _resolve_log_path(log_file: str) -> Path:
+def resolve_log_path(log_file: str) -> Path:
     """Resolve log file path to a writable absolute location.
 
     Relative paths are resolved against ~/.local/state/NaturalGasProp/
@@ -34,6 +34,9 @@ def _resolve_log_path(log_file: str) -> Path:
     return log_dir / log_file
 
 
+_resolve_log_path = resolve_log_path
+
+
 def setup_logging(
     log_file: Optional[str] = None,
     level: Optional[str] = None,
@@ -52,8 +55,8 @@ def setup_logging(
 
     numeric_level = getattr(logging, level.upper(), logging.INFO)
 
-    handler = None
-    resolved = _resolve_log_path(log_file)
+    handler: Optional[logging.Handler] = None
+    resolved = resolve_log_path(log_file)
 
     # Try the resolved path
     try:
@@ -66,11 +69,11 @@ def setup_logging(
     except OSError:
         pass
 
-    # Fallback: try temp directory
+    # Fallback: try a private temp directory
     if handler is None:
         import tempfile
         try:
-            fallback = Path(tempfile.gettempdir()) / log_file
+            fallback = Path(tempfile.mkdtemp(prefix="ngp_")) / Path(log_file).name
             handler = RotatingFileHandler(
                 filename=str(fallback),
                 maxBytes=max_bytes,

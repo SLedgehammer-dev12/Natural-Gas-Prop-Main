@@ -1,3 +1,21 @@
+# Natural Gas Prop Main v1.9.0
+
+**Tarih:** 2026-10-05
+
+## Sürüm v1.9.0: Hesaplama Doğruluğu, Güvenilirlik, Güvenlik & CI/CD Sertleştirmesi
+
+### 🔬 Hesaplama Doğruluğu & Performans
+- **Karşılaştırma Tablosu & Çift Hesaplama:** 11 yöntem karşılaştırma tablosundaki ters tuple açılımı giderildi (tüm NeqSim, Katz ve DAK sütunları artık eksiksiz gösteriliyor); `calculate_with_fallback` içinde Z-karşılaştırma matrisinin iki kez çalışması kaldırıldı (~2x hızlanma).
+- **Kütlesel Kesir & NeqSim Doğruluğu:** AGA8 ve NeqSim arka uçları için kütlesel yüzde → molar dönüşümü eklendi (`GasMixture.to_molar_fractions()`); NeqSim Joule-Thomson katsayısı `K/Pa` birimine hizalandı; Z-only fallback ısıl değer açma hatası ve `PseudoCriticalProperties` alan adları düzeltildi.
+- **Gerçek Zaman Aşımı & Hızlı Atlama:** `ThreadPoolExecutor` blokları `shutdown(wait=False, cancel_futures=True)` ve ortak `deadline` ile gerçekten kilitlemez hale getirildi; `neqsim_broken` kontrolü döngü başına alındı.
+
+### 🔒 Güvenlik, Validasyon & Arayüz Kararlılığı
+- **Girdi & Dosya Güvenliği:** `NaN`/`inf` kesir kontrolleri, canonical gaz alias tekillik kontrolü, `.ngp` dosyalarında 1 MB sınır + bozuk veri reddinde yüklemeyi durdurma, atomik `preferences.json` yazımı, `https` + proje repo kısıtlı güncelleme URL kontrolü ve CSV/Excel formül enjeksiyon koruması eklendi.
+- **Tkinter Thread-Safety & UX:** Arka plan güncelleme ve log callback'leri ana thread kuyruklarına taşındı; özel şablon yükleme/silme, `>100` normalleştirme, koyu mod kontrastı/PDF lejantı ve macOS sağ tık düzeltildi.
+- **CI/CD & Mobil:** PR/push CI pipeline'ı (`pytest --cov-fail-under=72`, `mypy`, `sync_mobile_core.py --check`), PowerShell injection sertleştirmesi ve Android v1.9.0 senkronizasyonu tamamlandı.
+
+---
+
 # Natural Gas Prop Main v1.8.3
 
 **Tarih:** 8 Eylül 2026

@@ -7,8 +7,9 @@ Handles user inputs for gas composition, thermodynamic conditions, and calculati
 import tkinter as tk
 from tkinter import ttk
 import customtkinter as ctk
-from typing import List, Tuple, Optional
+from typing import Callable, List, Tuple, Optional
 import logging
+import math
 import warnings
 import matplotlib
 matplotlib.use("TkAgg")
@@ -36,7 +37,7 @@ class InputPanel(ctk.CTkFrame):
     - Backend method selection
     """
     
-    def __init__(self, parent, gas_list: List[str], on_change: Optional[callable] = None, *args, **kwargs):
+    def __init__(self, parent, gas_list: List[str], on_change: Optional[Callable[[], None]] = None, *args, **kwargs):
         """
         Initialize input panel.
         
@@ -119,11 +120,12 @@ class InputPanel(ctk.CTkFrame):
         list_frame = ctk.CTkFrame(left_frame, fg_color="transparent")
         list_frame.pack(fill=tk.BOTH, expand=True)
         
+        is_dark = ctk.get_appearance_mode() == "Dark"
         self.gas_listbox = tk.Listbox(
             list_frame,
             selectmode=tk.SINGLE,
-            bg="#2b2b2b",
-            fg="white",
+            bg="#2b2b2b" if is_dark else "white",
+            fg="white" if is_dark else "black",
             selectbackground="#1f538d",
             relief="flat",
             height=6
@@ -181,6 +183,7 @@ class InputPanel(ctk.CTkFrame):
         # Presets
         ctk.CTkLabel(btn_frame, text="Şablon:").pack(side=tk.LEFT, padx=(0, 5))
         
+        self._active_custom_preset: Optional[str] = None
         self.preset_var = tk.StringVar(value="Seçiniz...")
         self.preset_combo = ctk.CTkComboBox(
             btn_frame, 
@@ -191,6 +194,7 @@ class InputPanel(ctk.CTkFrame):
             width=135
         )
         self.preset_combo.pack(side=tk.LEFT)
+        self._refresh_preset_combo()
         
         # Custom preset manager (save / delete user templates)
         ctk.CTkButton(
@@ -566,6 +570,7 @@ class InputPanel(ctk.CTkFrame):
     def _on_preset_selected(self, choice):
         """Auto-fill gas composition based on selected preset (built-in or custom)."""
         if choice == "Seçiniz...":
+            self._active_custom_preset = None
             return
             
         custom = self._get_custom_presets()
@@ -574,7 +579,7 @@ class InputPanel(ctk.CTkFrame):
             for gas, val in custom[choice].items():
                 self._add_gas_row(gas, f"{val:.6f}")
             self._update_total_label()
-            self.preset_var.set("Seçiniz...")
+            self._active_custom_preset = choice
             return
             
         presets = {
@@ -590,6 +595,7 @@ class InputPanel(ctk.CTkFrame):
                 self._add_gas_row(gas, str(val))
             self._update_total_label()
             
+        self._active_custom_preset = None
         self.preset_var.set("Seçiniz...")
     
     # --- Custom preset management -----------------------------------------
@@ -646,9 +652,12 @@ class InputPanel(ctk.CTkFrame):
             show_warning("Şablon", "Kayıtlı özel şablon yok.")
             return
         name = self.preset_var.get()
+        if name not in presets and self._active_custom_preset in presets:
+            name = self._active_custom_preset
         if name in presets:
             del presets[name]
             preferences.set_preference(self.PRESET_PREFS_KEY, presets)
+            self._active_custom_preset = None
             self._refresh_preset_combo()
             show_info("Şablon", f"'{name}' şablonu silindi.")
         else:
@@ -660,22 +669,33 @@ class InputPanel(ctk.CTkFrame):
         """Scale all fractions so the total is exactly 100%."""
         from natural_gas_main.ui.dialogs import show_warning, show_info
 
-        components = []
+        raw_fractions = []
         for gas_name, row in self.comp_rows.items():
             try:
                 frac = float(row['var'].get().replace(',', '.') or 0)
             except ValueError:
                 frac = 0.0
-            components.append(GasComponent(name=gas_name, fraction=max(frac, 0.0)))
-        if not components:
+            if not math.isfinite(frac) or frac < 0:
+                frac = 0.0
+            raw_fractions.append((gas_name, frac))
+        if not raw_fractions:
+            return
+
+        total = sum(frac for _, frac in raw_fractions)
+        if total <= 0:
+            show_warning("Normalleştirme", "Toplam yüzde sıfır veya negatif olduğu için normalleştirme yapılamıyor.")
             return
 
         try:
-            mixture = GasMixture(
+            scale = 100.0 / total
+            components = [
+                GasComponent(name=gas_name, fraction=round(frac * scale, 6))
+                for gas_name, frac in raw_fractions
+            ]
+            normalized = GasMixture(
                 components=components,
                 fraction_type=self.fraction_type_var.get()
             )
-            normalized = mixture.normalize_fractions()
         except Exception as e:
             show_warning("Normalleştirme", f"Normalleştirme yapılamadı: {e}")
             return
@@ -735,7 +755,7 @@ class InputPanel(ctk.CTkFrame):
                 try:
                     number = float(cleaned)
                     # Number followed by name: "92.5 Metan"
-                    if i + 1 < len(tokens):
+                    if i + 1 < len(tokens) and math.isfinite(number) and 0 <= number <= 100:
                         name_tok = tokens[i + 1]
                         cp_name = GasMixture._exact_coolprop_name(name_tok)
                         if cp_name is not None:
@@ -753,7 +773,7 @@ class InputPanel(ctk.CTkFrame):
                             i += 1
                             continue
                         cp_name = GasMixture._exact_coolprop_name(tok)
-                        if cp_name is not None and 0 <= number <= 100:
+                        if cp_name is not None and math.isfinite(number) and 0 <= number <= 100:
                             result.append((cp_name, number))
                         i += 2
                         continue
@@ -908,6 +928,18 @@ class InputPanel(ctk.CTkFrame):
         bg_col = '#2b2b2b' if is_dark else '#f0f0f0'
         self.pie_fig.patch.set_facecolor(bg_col)
         self.pie_ax.set_facecolor(bg_col)
+
+    def _update_theme_colors(self):
+        """Refresh theme-dependent widgets (gas listbox and pie chart) on mode change."""
+        is_dark = ctk.get_appearance_mode() == "Dark"
+        if hasattr(self, "gas_listbox"):
+            self.gas_listbox.configure(
+                bg="#2b2b2b" if is_dark else "white",
+                fg="white" if is_dark else "black",
+            )
+        if hasattr(self, "pie_fig"):
+            self._update_pie_bg()
+            self._draw_pie_chart()
 
     def _on_standard_change(self, event=None):
         """Handle standard selection change and sync T/P fields."""
@@ -1243,19 +1275,17 @@ class InputPanel(ctk.CTkFrame):
             if "unit" in press_data:
                 self.press_unit_var.set(press_data["unit"])
         
-        # Load volume
+        # Load volume (always clear stale entry even if saved volume is empty)
+        self.volume_entry.delete(0, "end")
         if "volume" in data:
             vol_data = data["volume"]
-            # Handle backward compatibility (if volume was just a string/float)
             if isinstance(vol_data, dict):
-                 if "value" in vol_data and vol_data["value"]:
-                     self.volume_entry.delete(0, "end")
-                     self.volume_entry.insert(0, str(vol_data["value"]))
-                 if "unit" in vol_data:
-                     self.vol_unit_var.set(vol_data["unit"])
-            elif vol_data: # Old format
-                 self.volume_entry.delete(0, "end")
-                 self.volume_entry.insert(0, str(vol_data))
+                if "value" in vol_data and vol_data["value"] not in (None, ""):
+                    self.volume_entry.insert(0, str(vol_data["value"]))
+                if "unit" in vol_data:
+                    self.vol_unit_var.set(vol_data["unit"])
+            elif vol_data not in (None, ""):
+                self.volume_entry.insert(0, str(vol_data))
         
         # Load backend
         if "backend" in data:

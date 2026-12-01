@@ -440,7 +440,7 @@ class CalculationResult(BaseModel):
             results.append(("Ortalama Limit Sıcaklığı", self._format_float(t_avg_disp, 2), t_unit))
 
             # Risk messages helper
-            def format_risk(risk_bool: bool) -> str:
+            def format_risk(risk_bool: Optional[bool]) -> str:
                 return "RİSK VAR" if risk_bool else "GÜVENLİ"
 
             # NeqSim CPA (shown separately as recommended method)

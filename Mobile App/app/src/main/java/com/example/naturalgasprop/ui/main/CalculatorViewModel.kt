@@ -168,24 +168,43 @@ class CalculatorViewModel : ViewModel() {
             return
         }
 
-        if (tempVal == null || tempVal <= -273.15) {
+        if (tempVal == null || !tempVal.isFinite()) {
             _uiState.update { it.copy(errorMessage = "Geçersiz sıcaklık girdisi.") }
             return
         }
+        val tempK = state.temperatureUnit.toKelvin(tempVal)
+        if (!tempK.isFinite() || tempK <= 0.0) {
+            _uiState.update { it.copy(errorMessage = "Geçersiz sıcaklık girdisi. Mutlak sıcaklık 0 K üzerinde olmalıdır.") }
+            return
+        }
 
-        if (pressVal == null || pressVal <= 0.0) {
+        if (pressVal == null || !pressVal.isFinite()) {
+            _uiState.update { it.copy(errorMessage = "Geçersiz basınç girdisi.") }
+            return
+        }
+        val pressPa = state.pressureUnit.toPascal(pressVal)
+        if (!pressPa.isFinite() || pressPa <= 0.0) {
             _uiState.update { it.copy(errorMessage = "Geçersiz basınç girdisi. Basınç sıfırdan büyük olmalıdır.") }
             return
+        }
+
+        val volumeM3 = if (state.volumeStr.isEmpty()) null else {
+            if (volVal == null || !volVal.isFinite()) {
+                _uiState.update { it.copy(errorMessage = "Geçersiz hacim girdisi.") }
+                return
+            }
+            val converted = state.volumeUnit.toM3(volVal)
+            if (!converted.isFinite() || converted <= 0.0) {
+                _uiState.update { it.copy(errorMessage = "Geçersiz hacim girdisi. Hacim sıfırdan büyük olmalıdır.") }
+                return
+            }
+            converted
         }
 
         _uiState.update { it.copy(isLoading = true, errorMessage = null, calculationResult = null) }
 
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                // Convert parameters
-                val tempK = state.temperatureUnit.toKelvin(tempVal)
-                val pressPa = state.pressureUnit.toPascal(pressVal)
-                val volumeM3 = volVal?.let { state.volumeUnit.toM3(it) }
 
                 val stdCond = standardConditions[state.standardConditionName] ?: Pair(288.15, 101325.0)
 
