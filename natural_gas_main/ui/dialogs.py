@@ -114,7 +114,7 @@ def show_about_dialog() -> None:
     neqsim_status = "Hazır" if NEQSIM_AVAILABLE else "Java/NeqSim gerekli"
     about_text = (
         "Termodinamik Gaz Karışımı Hesaplayıcı\n"
-        "Sürüm v1.9.1 - Profesyonel Sürüm\n\n"
+        "Sürüm v1.9.2 - Profesyonel Sürüm\n\n"
         "v1.9.0: giriş doğrulama sertleştirmesi, iptal edilebilir hesap,\n"
         "modal olmayan bilgi bandı, klavye kısayolları ve şeffaf kapsama.\n\n"
         f"NeqSim durumu: {neqsim_status}\n\n"
@@ -223,7 +223,7 @@ def show_new_features_info() -> None:
     from natural_gas_main.config.settings import config
     version = config.APP_VERSION
     dialog = ctk.CTkToplevel()
-    dialog.title(f"Yenilikler - Sürüm v1.9.1")
+    dialog.title(f"Yenilikler - Sürüm v1.9.2")
     dialog.geometry("620x560")
     dialog.resizable(False, False)
     
@@ -235,29 +235,22 @@ def show_new_features_info() -> None:
     
     ctk.CTkLabel(
         frame, 
-        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM v1.9.1",
+        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM v1.9.2",
         font=ctk.CTkFont(size=15, weight="bold")
     ).pack(pady=(0, 15))
     
-    if version == "v1.9.1":
+    if version == "v1.9.2":
         info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER (Doğruluk, Güvenlik & Kararlılık):\n\n"
-            "• HESAPLAMA DOĞRULUĞU & PERFORMANS:\n"
-            "  - AGA8 ve NeqSim artık kütlesel yüzdeleri (mass%) molar\n"
-            "    kesirlere dönüştürerek hesaplar.\n"
-            "  - NeqSim Joule-Thomson katsayısı K/Pa birimine hizalandı.\n"
-            "  - Karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi.\n"
-            "  - Çift Z-karşılaştırma kaldırıldı (~2x daha hızlı hesaplama).\n"
-            "  - Gerçek ThreadPoolExecutor zaman aşımı (takılan backend kilitlemez).\n\n"
-            "• GÜVENLİK & VERİ BÜTÜNLÜĞÜ:\n"
-            "  - Güncelleme URL doğrulaması HTTPS + proje reposu ile sınırlandı.\n"
-            "  - CSV / Excel çıktılarında formül enjeksiyon koruması.\n"
-            "  - .ngp dosyalarında boyut/şema kontrolü ve atomik ayar yazımı.\n\n"
-            "• ARAYÜZ & ALTYAPI:\n"
-            "  - Tkinter thread-safe güncelleme/log kuyrukları.\n"
-            "  - Özel şablon yükleme/silme, >100 normalleştirme ve koyu mod\n"
-            "    PDF lejantı düzeltildi; macOS sağ tık desteği eklendi.\n"
-            "  - mypy sıfır hata, otomatik CI/CD ve Android v1.9.1 senkronu.\n\n"
+            "📋 BU SÜRÜMDEKİ YENİLİKLER (Tam Yeşil CI & Tip Güvenliği):\n\n"
+            "• STATİK TİP & CI UYUMU:\n"
+            "  - Pydantic v2 PEP 681 Field(default=None) standardına geçildi.\n"
+            "  - Python 3.12 / numpy 2.4+ / matplotlib FontPath / pyaga8\n"
+            "    tip uyumluluğu sağlanarak GitHub CI tamamen yeşile döndü.\n\n"
+            "• v1.9.1'DEN TÜM DÜZELTMELER DAHİL:\n"
+            "  - AGA8/NeqSim kütlesel kesir → molar dönüşümü & K/Pa JT birimi.\n"
+            "  - Karşılaştırma tablosu 11/11 arka uç & ~2x hızlanma.\n"
+            "  - Gerçek ThreadPoolExecutor zaman aşımı & Tkinter thread-safety.\n"
+            "  - Güncelleme URL kısıtı, CSV/Excel formül koruması, .ngp güvenliği.\n\n"
             "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
         )
     else:

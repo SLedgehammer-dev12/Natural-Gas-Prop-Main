@@ -1,8 +1,8 @@
 {
   "product": "Natural Gas Prop Main",
-  "version": "v1.9.1",
-  "date": "2026-12-01",
-  "download_url": "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v1.9.1",
+  "version": "v1.9.2",
+  "date": "2026-12-02",
+  "download_url": "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v1.9.2",
   "sha256": "",
-  "changelog": "- Hesaplama Doğruluğu & Hız: AGA8 ve NeqSim artık kütlesel yüzdeleri mol kesrine dönüştürür; NeqSim Joule-Thomson katsayısı K/Pa birimine hizalandı; karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi; çift Z-karşılaştırma kaldırıldı (~2x hız).\n- Gerçek Zaman Aşımı: ThreadPoolExecutor timeout blokları kilitlemeyecek şekilde yenilendi (shutdown wait=False); Z-only fallback ısıl değer ve PseudoCriticalProperties hataları giderildi.\n- Güvenlik & Veri Bütünlüğü: HTTPS + proje reposu URL kısıtı, CSV/Excel formül enjeksiyon koruması, .ngp boyut/şema kontrolü ve atomik ayar kaydı eklendi.\n- UI Kararlılığı & Altyapı: Tkinter thread-safe kuyruk, özel şablon yükleme/silme, koyu mod PDF lejantı, mypy sıfır hata, CI/CD kapısı ve Android v1.9.1 senkronizasyonu."
+  "changelog": "- CI & Statik Tip Uyumu: Pydantic v2 PEP 681 Field(default=None) standardına geçildi, mypy Python 3.12 (numpy 2.4+ stub uyumu) ve matplotlib/pyaga8 tip tanımları tamamen yeşil hale getirildi.\n- Paket Senkronizasyonu: v1.9.1'deki tüm hesaplama doğruluğu, güvenlik, UI thread-safety, gerçek timeout ve Android senkronizasyon iyileştirmeleri tam yeşil CI hattıyla birlikte yayınlandı."
 }

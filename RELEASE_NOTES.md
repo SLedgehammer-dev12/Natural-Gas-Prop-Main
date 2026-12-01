@@ -1,3 +1,15 @@
+# Natural Gas Prop Main v1.9.2
+
+**Tarih:** 2026-12-02
+
+## Sürüm v1.9.2: Tam Yeşil CI/CD & Statik Tip Uyumu
+
+- **Pydantic v2 / PEP 681 Uyumu:** `calculation_result.py` modellerindeki tüm opsiyonel alanlar `Field(default=None, ...)` biçimine geçirilerek `pydantic.mypy` eklenti bağımlılığı kaldırıldı.
+- **Python 3.12 / Modern Kütüphane Tip Uyumu:** `pyproject.toml` `[tool.mypy]` `python_version = "3.12"` (`numpy 2.4+` stub sözdizimi), `report_generator.py` (`matplotlib` `FontPath` → `str`) ve `aga8_calculator.py` (`pyaga8` engine union) düzeltmeleriyle GitHub Actions CI hattı tamamen yeşile getirildi.
+- `v1.9.1` kapsamındaki tüm hesaplama doğruluğu, güvenlik, performans, UI kararlılığı ve Android senkronizasyon iyileştirmelerini içerir.
+
+---
+
 # Natural Gas Prop Main v1.9.1
 
 **Tarih:** 2026-12-01

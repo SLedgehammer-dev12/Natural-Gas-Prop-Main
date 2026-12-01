@@ -1,5 +1,11 @@
 # 🚀 Natural Gas Prop Main - Yenilikler & Değişiklikler (What's New)
 
+## 📌 Sürüm v1.9.2 (2026-12-02)
+
+* **Tam Yeşil CI & Tip Güvenliği:** Pydantic v2 `Field(default=None, ...)` geçişi, Python 3.12 `mypy` hedefi, `matplotlib` `FontPath` ve `pyaga8` tip düzeltmeleriyle CI hattı tüm kontrollerden sıfır hatayla geçti (`v1.9.1` iyileştirmelerinin tamamını içerir).
+
+---
+
 ## 📌 Sürüm v1.9.1 (2026-12-01)
 
 * **Hesaplama Doğruluğu & Performans:** Karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi; çift Z-karşılaştırma kaldırıldı; AGA8/NeqSim kütlesel kesir → molar dönüşümü ve NeqSim Joule-Thomson `K/Pa` birimi düzeltildi; `ThreadPoolExecutor` zaman aşımları kilitlemeyecek şekilde yenilendi.

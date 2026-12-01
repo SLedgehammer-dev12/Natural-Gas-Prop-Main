@@ -2,7 +2,7 @@
 
 **Modern, modüler termodinamik gaz karışımı hesaplama uygulaması**
 
-![Version](https://img.shields.io/badge/version-v1.9.1-blue.svg)
+![Version](https://img.shields.io/badge/version-v1.9.2-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10+-green.svg)
 
 ## 🎯 Özellikler
@@ -132,6 +132,9 @@ pytest tests/test_calculator.py -v
 ```
 
 ## 📝 Değişiklik Geçmişi
+
+### Sürüm v1.9.2 (Aralık 2026)
+- ✅ **CI & Tip Güvenliği:** Pydantic v2 `Field(default=None)` geçişi, `mypy` `python_version = "3.12"` (`numpy 2.4+`), `matplotlib` `FontPath` ve `pyaga8` tip düzeltmeleri ile tam yeşil CI/CD.
 
 ### Sürüm v1.9.1 (Aralık 2026)
 - 🛡️ **Hesaplama Doğruluğu & Performans:** AGA8/NeqSim kütlesel kesir → molar dönüşümü, NeqSim JT birimi (`K/Pa`), çift Z-karşılaştırma temizliği (~2x hız), gerçek `ThreadPoolExecutor` zaman aşımı (`shutdown(wait=False, cancel_futures=True)`), Z-only fallback ısıl değer ve karşılaştırma tablosu düzeltmeleri.
