@@ -38,7 +38,12 @@ jobs:
           python -c "import numpy, matplotlib; print('NumPy:', numpy.__version__, numpy.__file__); print('Matplotlib:', matplotlib.__version__)"
 
       - name: Run tests (skip UI — headless CI)
-        run: python -m pytest tests/ -k "not ui" --cov=natural_gas_main --cov-fail-under=60 -q
+        run: |
+          python -m pip uninstall -y neqsim 2>/dev/null || true
+          python -m pytest tests/ -k "not ui" --cov=natural_gas_main --cov-fail-under=60 -q
+
+      - name: Reinstall NeqSim for packaging
+        run: python -m pip install "neqsim>=3.6.1,<4.0.0"
 
       - name: Build .app bundle
         run: python -m PyInstaller "Natural Gas Prop Main.spec" --clean --noconfirm

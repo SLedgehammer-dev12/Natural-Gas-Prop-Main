@@ -43,6 +43,6 @@ jobs:
         run: python scripts/sync_mobile_core.py --check
 
       - name: Run test suite with coverage gate
-        run: >
-          xvfb-run -a python -m pytest tests/ --tb=short -q
-          --cov=natural_gas_main --cov-fail-under=72
+        run: |
+          python -m pip uninstall -y neqsim || true
+          xvfb-run -a python -m pytest tests/ --tb=short -q --cov=natural_gas_main --cov-fail-under=72

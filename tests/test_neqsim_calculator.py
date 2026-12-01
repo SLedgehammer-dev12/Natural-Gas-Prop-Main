@@ -31,6 +31,8 @@ class TestNeqSimConstants:
 
     def test_neqsim_available_is_false_without_java(self):
         """NEQSIM_AVAILABLE should be False when Java/NeqSim not installed."""
+        if NEQSIM_AVAILABLE:
+            pytest.skip("Java/NeqSim is available in this environment")
         assert NEQSIM_AVAILABLE is False
 
     def test_all_15_backends_registered(self):

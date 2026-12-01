@@ -53,6 +53,7 @@ class TestLoggerResolveLogPath:
         result = _resolve_log_path("app.log")
         assert "xdg-state" in str(result)
 
+    @pytest.mark.skipif(os.name == "nt", reason="PosixPath cannot be created on Windows")
     def test_default_state_dir(self, monkeypatch):
         monkeypatch.delenv("XDG_STATE_HOME", raising=False)
         monkeypatch.setattr(os, "name", "posix")
