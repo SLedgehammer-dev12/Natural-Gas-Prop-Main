@@ -24,26 +24,26 @@ class ActualConditionResults(BaseModel):
     entropy: float = Field(..., description="Specific entropy (kJ/kg·K)")
     cp: float = Field(..., description="Specific heat at constant pressure (kJ/kg·K)")
     cv: float = Field(..., description="Specific heat at constant volume (kJ/kg·K)")
-    isentropic_exponent: Optional[float] = Field(None, description="k = Cp/Cv (dimensionless)")
-    speed_of_sound: Optional[float] = Field(None, description="Speed of sound (m/s)")
-    viscosity: Optional[float] = Field(None, description="Dynamic viscosity (cP)")
-    thermal_conductivity: Optional[float] = Field(None, description="Thermal conductivity (W/mK)")
-    joule_thomson_coefficient: Optional[float] = Field(None, description="Joule-Thomson coefficient (K/Pa)")
-    surface_tension: Optional[float] = Field(None, description="Surface tension (N/m)")
-    has_aqueous_phase: Optional[bool] = Field(None, description="Whether an aqueous phase is present")
-    has_liquid_hc_phase: Optional[bool] = Field(None, description="Whether a liquid hydrocarbon phase is present")
+    isentropic_exponent: Optional[float] = Field(default=None, description="k = Cp/Cv (dimensionless)")
+    speed_of_sound: Optional[float] = Field(default=None, description="Speed of sound (m/s)")
+    viscosity: Optional[float] = Field(default=None, description="Dynamic viscosity (cP)")
+    thermal_conductivity: Optional[float] = Field(default=None, description="Thermal conductivity (W/mK)")
+    joule_thomson_coefficient: Optional[float] = Field(default=None, description="Joule-Thomson coefficient (K/Pa)")
+    surface_tension: Optional[float] = Field(default=None, description="Surface tension (N/m)")
+    has_aqueous_phase: Optional[bool] = Field(default=None, description="Whether an aqueous phase is present")
+    has_liquid_hc_phase: Optional[bool] = Field(default=None, description="Whether a liquid hydrocarbon phase is present")
 
     model_config = {"frozen": False}
 
 
 class TransportProperties(BaseModel):
     """Transport properties calculated by NeqSim."""
-    viscosity_cp: Optional[float] = Field(None, description="Dynamic viscosity (cP)")
-    thermal_conductivity: Optional[float] = Field(None, description="Thermal conductivity (W/mK)")
-    joule_thomson_coefficient: Optional[float] = Field(None, description="Joule-Thomson coefficient (K/Pa)")
-    surface_tension: Optional[float] = Field(None, description="Surface tension (N/m)")
-    has_aqueous_phase: Optional[bool] = Field(None, description="Aqueous phase present")
-    has_liquid_hc_phase: Optional[bool] = Field(None, description="Liquid HC phase present")
+    viscosity_cp: Optional[float] = Field(default=None, description="Dynamic viscosity (cP)")
+    thermal_conductivity: Optional[float] = Field(default=None, description="Thermal conductivity (W/mK)")
+    joule_thomson_coefficient: Optional[float] = Field(default=None, description="Joule-Thomson coefficient (K/Pa)")
+    surface_tension: Optional[float] = Field(default=None, description="Surface tension (N/m)")
+    has_aqueous_phase: Optional[bool] = Field(default=None, description="Aqueous phase present")
+    has_liquid_hc_phase: Optional[bool] = Field(default=None, description="Liquid HC phase present")
 
     model_config = {"frozen": False}
 
@@ -60,13 +60,13 @@ class StandardConditionResults(BaseModel):
         standard_name: Name of the standard used
     """
     
-    density_std: Optional[float] = Field(None, description="Density at standard conditions (kg/Sm³)")
-    specific_gravity: Optional[float] = Field(None, description="Specific gravity relative to air (dimensionless)")
+    density_std: Optional[float] = Field(default=None, description="Density at standard conditions (kg/Sm³)")
+    specific_gravity: Optional[float] = Field(default=None, description="Specific gravity relative to air (dimensionless)")
     
     # Metadata about the standard used
     reference_temperature: float = Field(..., description="Reference temperature used (K)")
     reference_pressure: float = Field(..., description="Reference pressure used (Pa)")
-    standard_name: Optional[str] = Field(None, description="Name of the standard used")
+    standard_name: Optional[str] = Field(default=None, description="Name of the standard used")
     
     model_config = {
         "frozen": False,
@@ -98,8 +98,8 @@ class VolumeConversion(BaseModel):
     actual_volume: float = Field(..., description="Actual volume (ACM) (m³)")
     mass: float = Field(..., description="Total mass (kg)")
     standard_volume: float = Field(..., description="Standard volume (SCM) (Sm³)")
-    normal_volume: Optional[float] = Field(None, description="Normal volume (NCM) (Nm³)")
-    normal_volume_error: Optional[str] = Field(None, description="Error message if normal volume calculation fails")
+    normal_volume: Optional[float] = Field(default=None, description="Normal volume (NCM) (Nm³)")
+    normal_volume_error: Optional[str] = Field(default=None, description="Error message if normal volume calculation fails")
     
     model_config = {"frozen": False}
 
@@ -109,11 +109,11 @@ class PhaseEnvelopeData(BaseModel):
 
     temperature_k: List[float] = Field(..., description="Temperatures in Kelvin")
     pressure_pa: List[float] = Field(..., description="Pressures in Pascals")
-    cricondentherm_t: Optional[float] = Field(None, description="Maximum temperature on the envelope")
-    cricondenbar_p: Optional[float] = Field(None, description="Maximum pressure on the envelope")
-    cricondenbar_t: Optional[float] = Field(None, description="Temperature at cricondenbar pressure")
-    critical_t: Optional[float] = Field(None, description="Critical point temperature")
-    critical_p: Optional[float] = Field(None, description="Critical point pressure")
+    cricondentherm_t: Optional[float] = Field(default=None, description="Maximum temperature on the envelope")
+    cricondenbar_p: Optional[float] = Field(default=None, description="Maximum pressure on the envelope")
+    cricondenbar_t: Optional[float] = Field(default=None, description="Temperature at cricondenbar pressure")
+    critical_t: Optional[float] = Field(default=None, description="Critical point temperature")
+    critical_p: Optional[float] = Field(default=None, description="Critical point pressure")
 
     model_config = {"frozen": False}
 
@@ -122,17 +122,17 @@ class ZFactorComparison(BaseModel):
     """Optional engineering Z-factor estimate for comparison/fallback."""
 
     method: str = Field(..., description="Z-factor estimation method")
-    z_factor: Optional[float] = Field(None, description="Estimated Z-factor")
-    density: Optional[float] = Field(None, description="Mass density (kg/m³)")
-    molar_mass: Optional[float] = Field(None, description="Molar mass (kg/mol)")
-    enthalpy: Optional[float] = Field(None, description="Specific enthalpy (kJ/kg)")
-    entropy: Optional[float] = Field(None, description="Specific entropy (kJ/kg·K)")
-    cp: Optional[float] = Field(None, description="Specific heat at constant pressure (kJ/kg·K)")
-    cv: Optional[float] = Field(None, description="Specific heat at constant volume (kJ/kg·K)")
+    z_factor: Optional[float] = Field(default=None, description="Estimated Z-factor")
+    density: Optional[float] = Field(default=None, description="Mass density (kg/m³)")
+    molar_mass: Optional[float] = Field(default=None, description="Molar mass (kg/mol)")
+    enthalpy: Optional[float] = Field(default=None, description="Specific enthalpy (kJ/kg)")
+    entropy: Optional[float] = Field(default=None, description="Specific entropy (kJ/kg·K)")
+    cp: Optional[float] = Field(default=None, description="Specific heat at constant pressure (kJ/kg·K)")
+    cv: Optional[float] = Field(default=None, description="Specific heat at constant volume (kJ/kg·K)")
     ppr: float = Field(..., description="Pseudo-reduced pressure")
     tpr: float = Field(..., description="Pseudo-reduced temperature")
     valid: bool = Field(..., description="True if within method validity range")
-    warning: Optional[str] = Field(None, description="Validity or calculation warning")
+    warning: Optional[str] = Field(default=None, description="Validity or calculation warning")
 
     model_config = {"frozen": False}
 
@@ -184,13 +184,13 @@ class CalculationResult(BaseModel):
     )
     actual: ActualConditionResults = Field(..., description="Actual condition results")
     standard: StandardConditionResults = Field(..., description="Standard condition results")
-    heating: Optional[HeatingValues] = Field(None, description="Heating values (if calculable)")
-    volume_conversion: Optional[VolumeConversion] = Field(None, description="Volume conversion (if provided)")
-    phase_envelope: Optional[PhaseEnvelopeData] = Field(None, description="Phase envelope data for plotting")
+    heating: Optional[HeatingValues] = Field(default=None, description="Heating values (if calculable)")
+    volume_conversion: Optional[VolumeConversion] = Field(default=None, description="Volume conversion (if provided)")
+    phase_envelope: Optional[PhaseEnvelopeData] = Field(default=None, description="Phase envelope data for plotting")
     z_factor_comparison: List[ZFactorComparison] = Field(default_factory=list, description="Standing-Katz/DAK Z estimates")
-    z_fallback_warning: Optional[str] = Field(None, description="Warning if result is Z-only fallback")
-    hydrate: Optional[HydrateResults] = Field(None, description="Hydrate analysis results")
-    transport: Optional[TransportProperties] = Field(None, description="Transport properties from NeqSim")
+    z_fallback_warning: Optional[str] = Field(default=None, description="Warning if result is Z-only fallback")
+    hydrate: Optional[HydrateResults] = Field(default=None, description="Hydrate analysis results")
+    transport: Optional[TransportProperties] = Field(default=None, description="Transport properties from NeqSim")
     
     def to_display_list(self, unit_system: str = "SI") -> List[Tuple[str, str, str]]:
         """
