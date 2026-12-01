@@ -1,9 +1,9 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "name": "natural-gas-prop-main",
-  "version": "1.9.0",
-  "updated_at": "2026-12-01T23:50:00+03:00",
-  "commit_hash": "03cee19",
+  "version": "1.9.1",
+  "updated_at": "2026-12-01T23:59:00+03:00",
+  "commit_hash": "4327fda",
   "staleness_threshold_days": 7,
   "freshness_score": 100,
   "metrics": {

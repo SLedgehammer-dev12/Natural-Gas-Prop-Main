@@ -114,7 +114,7 @@ def show_about_dialog() -> None:
     neqsim_status = "Hazır" if NEQSIM_AVAILABLE else "Java/NeqSim gerekli"
     about_text = (
         "Termodinamik Gaz Karışımı Hesaplayıcı\n"
-        "Sürüm v1.9.0 - Profesyonel Sürüm\n\n"
+        "Sürüm v1.9.1 - Profesyonel Sürüm\n\n"
         "v1.9.0: giriş doğrulama sertleştirmesi, iptal edilebilir hesap,\n"
         "modal olmayan bilgi bandı, klavye kısayolları ve şeffaf kapsama.\n\n"
         f"NeqSim durumu: {neqsim_status}\n\n"
@@ -223,7 +223,7 @@ def show_new_features_info() -> None:
     from natural_gas_main.config.settings import config
     version = config.APP_VERSION
     dialog = ctk.CTkToplevel()
-    dialog.title(f"Yenilikler - Sürüm {version}")
+    dialog.title(f"Yenilikler - Sürüm v1.9.1")
     dialog.geometry("620x560")
     dialog.resizable(False, False)
     
@@ -235,33 +235,29 @@ def show_new_features_info() -> None:
     
     ctk.CTkLabel(
         frame, 
-        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM {version}",
+        text=f"🚀 DOĞAL GAZ PROP - SÜRÜM v1.9.1",
         font=ctk.CTkFont(size=15, weight="bold")
     ).pack(pady=(0, 15))
     
-    if version == "v1.9.0":
+    if version == "v1.9.1":
         info_text = (
-            "📋 BU SÜRÜMDEKİ YENİLİKLER (Güvenilirlik & UX):\n\n"
-            "• GİRDİ GÜVENLİĞİ:\n"
-            "  - NaN/inf/0 veya negatif sıcaklık-basınç-hacim artık hesap\n"
-            "    başlamadan Türkçe hata mesajıyla reddedilir.\n"
-            "  - Hava yoğunluğu / molar kütle için bozuk CoolProp değerleri\n"
-            "    yakalanıp ideal-gaz yedeğine düşülür.\n\n"
-            "• HESAP İPTALİ VE ZAMAN AŞIMI:\n"
-            "  - Hesapla butonu çalışırken 'İptal Et' olur; sonuç atılır.\n"
-            "  - Z-karşılaştırma ve faz zarfı adımlarına zaman aşımı;\n"
-            "    takılan bir backend artık uygulamayı kilitleyemez.\n\n"
-            "• MODAL OLMAYAN BİLGİ BANDI:\n"
-            "  - Isıl değer / backend değişimi / ekstrapolasyon uyarıları\n"
-            "    artık 3 ardışık popup yerine tek satır bantta gösterilir.\n\n"
-            "• ARAYÜZ VE ERİŞİLEBİLİRLİK:\n"
-            "  - Ctrl+Enter / F5 ile hesapla; listede Enter ile gaz ekle.\n"
-            "  - Toplam yüzdesi renk körü dostu ✓/⚠ simgesiyle gösterilir.\n"
-            "  - Karşılaştırma tablosuna yatay kaydırma; sütunlar sıkışmaz.\n"
-            "  - Birim değişimi faz grafiğini yeniden çizmez (anında).\n\n"
-            "• BAĞIMLILIK & ŞEFFAFLIK:\n"
-            "  - Üst sürüm sınırları kilitlendi, eksik openpyxl eklendi.\n"
-            "  - Coverage artık UI katmanını da ölçüyor (dürüst %73).\n\n"
+            "📋 BU SÜRÜMDEKİ YENİLİKLER (Doğruluk, Güvenlik & Kararlılık):\n\n"
+            "• HESAPLAMA DOĞRULUĞU & PERFORMANS:\n"
+            "  - AGA8 ve NeqSim artık kütlesel yüzdeleri (mass%) molar\n"
+            "    kesirlere dönüştürerek hesaplar.\n"
+            "  - NeqSim Joule-Thomson katsayısı K/Pa birimine hizalandı.\n"
+            "  - Karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi.\n"
+            "  - Çift Z-karşılaştırma kaldırıldı (~2x daha hızlı hesaplama).\n"
+            "  - Gerçek ThreadPoolExecutor zaman aşımı (takılan backend kilitlemez).\n\n"
+            "• GÜVENLİK & VERİ BÜTÜNLÜĞÜ:\n"
+            "  - Güncelleme URL doğrulaması HTTPS + proje reposu ile sınırlandı.\n"
+            "  - CSV / Excel çıktılarında formül enjeksiyon koruması.\n"
+            "  - .ngp dosyalarında boyut/şema kontrolü ve atomik ayar yazımı.\n\n"
+            "• ARAYÜZ & ALTYAPI:\n"
+            "  - Tkinter thread-safe güncelleme/log kuyrukları.\n"
+            "  - Özel şablon yükleme/silme, >100 normalleştirme ve koyu mod\n"
+            "    PDF lejantı düzeltildi; macOS sağ tık desteği eklendi.\n"
+            "  - mypy sıfır hata, otomatik CI/CD ve Android v1.9.1 senkronu.\n\n"
             "Detaylı notlar için RELEASE_NOTES.md dosyasına bakın."
         )
     else:

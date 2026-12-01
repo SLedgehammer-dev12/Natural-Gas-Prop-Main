@@ -1,8 +1,8 @@
-# Natural Gas Prop Main v1.9.0
+# Natural Gas Prop Main v1.9.1
 
-**Tarih:** 2026-10-05
+**Tarih:** 2026-12-01
 
-## Sürüm v1.9.0: Hesaplama Doğruluğu, Güvenilirlik, Güvenlik & CI/CD Sertleştirmesi
+## Sürüm v1.9.1: Hesaplama Doğruluğu, Güvenilirlik, Güvenlik & CI/CD Sertleştirmesi
 
 ### 🔬 Hesaplama Doğruluğu & Performans
 - **Karşılaştırma Tablosu & Çift Hesaplama:** 11 yöntem karşılaştırma tablosundaki ters tuple açılımı giderildi (tüm NeqSim, Katz ve DAK sütunları artık eksiksiz gösteriliyor); `calculate_with_fallback` içinde Z-karşılaştırma matrisinin iki kez çalışması kaldırıldı (~2x hızlanma).

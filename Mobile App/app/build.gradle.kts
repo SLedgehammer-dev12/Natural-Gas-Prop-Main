@@ -12,8 +12,8 @@ android {
         applicationId = "com.example.naturalgasprop"
         minSdk = 26
         targetSdk = 36
-        versionCode = 190
-        versionName = "1.9.0"
+        versionCode = 191
+        versionName = "1.9.1"
         
         ndk {
             abiFilters += listOf("arm64-v8a", "x86_64")

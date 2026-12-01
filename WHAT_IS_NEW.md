@@ -1,6 +1,6 @@
 # 🚀 Natural Gas Prop Main - Yenilikler & Değişiklikler (What's New)
 
-## 📌 Sürüm v1.9.0
+## 📌 Sürüm v1.9.1 (2026-12-01)
 
 * **Hesaplama Doğruluğu & Performans:** Karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi; çift Z-karşılaştırma kaldırıldı; AGA8/NeqSim kütlesel kesir → molar dönüşümü ve NeqSim Joule-Thomson `K/Pa` birimi düzeltildi; `ThreadPoolExecutor` zaman aşımları kilitlemeyecek şekilde yenilendi.
 * **Güvenlik & Veri Bütünlüğü:** Güncelleme URL'leri HTTPS + proje reposu ile sınırlandı; CSV/Excel formül enjeksiyonu ve `.ngp` doğrulama atlaması kapatıldı; atomik ayar yazımı eklendi.

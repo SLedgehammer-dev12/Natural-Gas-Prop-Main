@@ -1,8 +1,8 @@
 {
   "product": "Natural Gas Prop Main",
-  "version": "v1.9.0",
-  "date": "2026-10-05",
-  "download_url": "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v1.9.0",
+  "version": "v1.9.1",
+  "date": "2026-12-01",
+  "download_url": "https://github.com/SLedgehammer-dev12/Natural-Gas-Prop-Main/releases/tag/v1.9.1",
   "sha256": "",
-  "changelog": "- Girdi Güvenliği: NaN/inf/0 veya negatif sıcaklık-basınç-hacim hesap başlamadan Türkçe hata mesajıyla reddedilir; bozuk CoolProp hava yoğunluğu/molar kütle değerleri ideal-gaz yedeğine düşer.\n- Hesap İptali: Hesapla butonu çalışırken İptal Et olur; Z-karşılaştırma ve faz zarfı adımlarına zaman aşımı eklendi, takılan backend uygulamayı kilitleyemez.\n- UX: 3 ardışık başarı popup'ı yerine tek satır modal olmayan bilgi bandı; karşılaştırma tablosuna yatay kaydırma.\n- Erişilebilirlik: Ctrl+Enter / F5 ile hesapla, listede Enter ile gaz ekle, renk körü dostu ✓/⚠ toplam göstergesi.\n- Performans: birim değişiminde faz grafiği ve karşılaştırma matrisi yeniden çizilmez; molar kütle LRU önbelleği.\n- Bağımlılık: üst sürüm sınırları kilitlendi, eksik openpyxl eklendi.\n- Coverage: UI katmanı ve main.py dahil edildi (dürüst %73, eşik %72)."
+  "changelog": "- Hesaplama Doğruluğu & Hız: AGA8 ve NeqSim artık kütlesel yüzdeleri mol kesrine dönüştürür; NeqSim Joule-Thomson katsayısı K/Pa birimine hizalandı; karşılaştırma tablosunda eksik görünen 6 arka uç düzeltildi; çift Z-karşılaştırma kaldırıldı (~2x hız).\n- Gerçek Zaman Aşımı: ThreadPoolExecutor timeout blokları kilitlemeyecek şekilde yenilendi (shutdown wait=False); Z-only fallback ısıl değer ve PseudoCriticalProperties hataları giderildi.\n- Güvenlik & Veri Bütünlüğü: HTTPS + proje reposu URL kısıtı, CSV/Excel formül enjeksiyon koruması, .ngp boyut/şema kontrolü ve atomik ayar kaydı eklendi.\n- UI Kararlılığı & Altyapı: Tkinter thread-safe kuyruk, özel şablon yükleme/silme, koyu mod PDF lejantı, mypy sıfır hata, CI/CD kapısı ve Android v1.9.1 senkronizasyonu."
 }

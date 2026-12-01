@@ -2,7 +2,7 @@
 
 **Modern, modüler termodinamik gaz karışımı hesaplama uygulaması**
 
-![Version](https://img.shields.io/badge/version-v1.9.0-blue.svg)
+![Version](https://img.shields.io/badge/version-v1.9.1-blue.svg)
 ![Python](https://img.shields.io/badge/python-3.10+-green.svg)
 
 ## 🎯 Özellikler
@@ -133,10 +133,10 @@ pytest tests/test_calculator.py -v
 
 ## 📝 Değişiklik Geçmişi
 
-### Sürüm v1.9.0 (2026)
+### Sürüm v1.9.1 (Aralık 2026)
 - 🛡️ **Hesaplama Doğruluğu & Performans:** AGA8/NeqSim kütlesel kesir → molar dönüşümü, NeqSim JT birimi (`K/Pa`), çift Z-karşılaştırma temizliği (~2x hız), gerçek `ThreadPoolExecutor` zaman aşımı (`shutdown(wait=False, cancel_futures=True)`), Z-only fallback ısıl değer ve karşılaştırma tablosu düzeltmeleri.
 - 🔒 **Güvenlik & Veri Bütünlüğü:** HTTPS + repo kapsamlı URL doğrulama, CSV/Excel formül enjeksiyon koruması, `.ngp` boyut/şema kontrolü, atomik `preferences.json` yazımı, Tkinter thread-safe kuyruk ve log yolu birleştirme.
-- 🧪 **CI/CD & Mobil Senkron:** PR/push CI workflow'u, `mypy` sıfır hata, Android v1.9.0 + `sync_mobile_core.py --check`.
+- 🧪 **CI/CD & Mobil Senkron:** PR/push CI workflow'u, `mypy` sıfır hata, Android v1.9.1 + `sync_mobile_core.py --check`.
 
 ### Sürüm v1.6.1 (Haziran 2026)
 - 🛡️ **AGA8 Çökme Koruması:** Rust paniği yakalanıyor, UI donmuyor
