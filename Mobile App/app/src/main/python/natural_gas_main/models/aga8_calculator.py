@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from typing import Dict
+from typing import Any, Dict
 
 from natural_gas_main.models.calculation_result import ActualConditionResults
 from natural_gas_main.core.exceptions import BackendNotAvailableError
@@ -130,7 +130,7 @@ def calculate_aga8(
             current = getattr(comp, aga8_name)
             setattr(comp, aga8_name, current / sum_fractions)
 
-    engine = pyaga8.Gerg2008() if method == "GERG-2008" else pyaga8.Detail()
+    engine: Any = pyaga8.Gerg2008() if method == "GERG-2008" else pyaga8.Detail()
     try:
         engine.set_composition(comp)
     except Exception as e:

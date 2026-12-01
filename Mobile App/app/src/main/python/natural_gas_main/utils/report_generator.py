@@ -25,14 +25,14 @@ class ReportGenerator:
         FPDF core fonts such as Helvetica/Arial are Latin-1 only. Using them
         with text like "DOĞAL", "Özellik", "m³" or "ρ" raises an exception.
         """
-        font_sets = []
+        font_sets: List[Tuple[str, str, str, str]] = []
 
         try:
             from matplotlib import font_manager
 
-            regular = font_manager.findfont("DejaVu Sans", fallback_to_default=False)
-            bold = font_manager.findfont("DejaVu Sans:style=normal:weight=bold", fallback_to_default=False)
-            italic = font_manager.findfont("DejaVu Sans:style=oblique", fallback_to_default=False)
+            regular = str(font_manager.findfont("DejaVu Sans", fallback_to_default=False))
+            bold = str(font_manager.findfont("DejaVu Sans:style=normal:weight=bold", fallback_to_default=False))
+            italic = str(font_manager.findfont("DejaVu Sans:style=oblique", fallback_to_default=False))
             font_sets.append(("DejaVu", regular, bold, italic))
         except Exception:
             pass
