@@ -145,9 +145,9 @@ def convert_pressure_to_Pa(
         elif unit_str == "bar(g)" or unit_str == PressureUnit.BAR_GAUGE:
             return (value + config.P_ATM_BAR) * 1e5
         elif unit_str == "psi(a)" or unit_str == PressureUnit.PSI_ABSOLUTE:
-            return value * 6894.757
+            return value * 6894.757293168
         elif unit_str == "psi(g)" or unit_str == PressureUnit.PSI_GAUGE:
-            return (value + config.P_ATM_PSI) * 6894.757
+            return (value + config.P_ATM_PSI) * 6894.757293168
         elif unit_str == "MPa" or unit_str == PressureUnit.MPA:
             return value * 1e6
         elif unit_str == "atm" or unit_str == PressureUnit.ATM:
@@ -191,9 +191,9 @@ def convert_pressure_from_Pa(
     elif unit_str == "bar(g)" or unit_str == PressureUnit.BAR_GAUGE:
         return value_pa / 1e5 - config.P_ATM_BAR
     elif unit_str == "psi(a)" or unit_str == PressureUnit.PSI_ABSOLUTE:
-        return value_pa / 6894.757
+        return value_pa / 6894.757293168
     elif unit_str == "psi(g)" or unit_str == PressureUnit.PSI_GAUGE:
-        return value_pa / 6894.757 - config.P_ATM_PSI
+        return value_pa / 6894.757293168 - config.P_ATM_PSI
     elif unit_str == "MPa" or unit_str == PressureUnit.MPA:
         return value_pa / 1e6
     elif unit_str == "atm" or unit_str == PressureUnit.ATM:
@@ -232,7 +232,7 @@ def convert_volume_to_m3(
         if unit_str == "m³" or unit_str == VolumeUnit.M3:
             return value
         elif unit_str == "ft³" or unit_str == VolumeUnit.FT3:
-            return value * 0.0283168
+            return value * 0.028316846592
         elif unit_str == "L" or unit_str == VolumeUnit.LITER:
             return value / 1000.0
         else:

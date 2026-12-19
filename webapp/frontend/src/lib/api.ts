@@ -57,6 +57,9 @@ export interface ActualConditionResults {
   thermal_conductivity: number | null;
   joule_thomson_coefficient: number | null;
   surface_tension: number | null;
+  phase_name?: string | null;
+  vapor_quality?: number | null;
+  phase_warning?: string | null;
 }
 
 export interface StandardConditionResults {
@@ -94,6 +97,7 @@ export interface PhaseEnvelopeData {
   cricondenbar_t: number | null;
   critical_t: number | null;
   critical_p: number | null;
+  eos_used?: string | null;
 }
 
 export interface ZFactorComparison {
@@ -103,6 +107,9 @@ export interface ZFactorComparison {
   molar_mass: number | null;
   enthalpy: number | null;
   entropy: number | null;
+  delta_enthalpy?: number | null;
+  delta_entropy?: number | null;
+  reference_datum?: string | null;
   cp: number | null;
   cv: number | null;
   ppr: number | null;
@@ -126,6 +133,9 @@ export interface HydrateResults {
   risk_towler_mokhatab: boolean;
   risk_average: boolean;
   model_validity_warnings: string[];
+  water_content_mg_sm3?: number | null;
+  water_dew_point_k?: number | null;
+  inhibitor_depression_k?: number | null;
 }
 
 export interface CalculationResult {
@@ -214,6 +224,7 @@ export interface SweepRequest {
 }
 
 export interface SweepPoint {
+  axis_value?: number | null;
   t_k: number;
   p_pa: number;
   temperature_c: number;

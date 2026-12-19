@@ -72,9 +72,12 @@ class TestKatzANNValidity:
 
         tpr_high = 3.5  # Above TPR_MAX
         ppr = 5.0
-        z = estimator.ann10(ppr, tpr_high)
-        assert z > 0
         assert not estimator._is_valid_range(ppr, tpr_high)
+        with pytest.raises(ValueError, match="out of valid range"):
+            estimator.ann10(ppr, tpr_high)
+        est = next(e for e in estimator.estimates(mixture, 3.5 * pseudo.temperature_k, ppr * pseudo.pressure_pa) if e.method == "Standing-Katz ANN10")
+        assert est.valid is False
+        assert est.z_factor is None
 
     def test_valid_range_returns_true(self):
         assert StandingKatzZFactor._is_valid_range(ppr=5.0, tpr=1.5)

@@ -9,12 +9,13 @@ import {
   XAxis,
   YAxis,
 } from "recharts";
-import type { ZFactorComparison } from "../lib/api";
+import type { UnitSystem, ZFactorComparison } from "../lib/api";
 
 interface ZFactorChartProps {
   items: ZFactorComparison[];
   primaryZ: number | null;
   primaryBackend: string;
+  unitSystem: UnitSystem;
 }
 
 function fmtOpt(val: number | null | undefined, digits: number, scale = 1): string {
@@ -26,7 +27,18 @@ export function ZFactorChart({
   items,
   primaryZ,
   primaryBackend,
+  unitSystem,
 }: ZFactorChartProps) {
+  const imperial = unitSystem === "Imperial";
+  const rhoScale = imperial ? 0.062427961 : 1.0;
+  const rhoUnit = imperial ? "lb/ft³" : "kg/m³";
+  const hScale = imperial ? 0.429922614 : 1.0;
+  const hUnit = imperial ? "Btu/lb" : "kJ/kg";
+  const sScale = imperial ? 0.238845897 : 1.0;
+  const sUnit = imperial ? "Btu/lb·°F" : "kJ/kg·K";
+  const hasDelta = items.some(
+    (item) => item.delta_enthalpy !== null && item.delta_enthalpy !== undefined
+  );
   const chartData = useMemo(
     () =>
       items
@@ -133,60 +145,74 @@ export function ZFactorChart({
             <tr className="border-b border-[var(--border)] text-left font-semibold text-[var(--text-muted)] whitespace-nowrap">
               <th className="py-2 pr-3">Yöntem</th>
               <th className="py-2 pr-3 text-right">Z</th>
-              <th className="py-2 pr-3 text-right">ρ (kg/m³)</th>
+              <th className="py-2 pr-3 text-right">ρ ({rhoUnit})</th>
               <th className="py-2 pr-3 text-right">M (g/mol)</th>
-              <th className="py-2 pr-3 text-right">h (kJ/kg)</th>
-              <th className="py-2 pr-3 text-right">s (kJ/kg·K)</th>
-              <th className="py-2 pr-3 text-right">Cp (kJ/kg·K)</th>
-              <th className="py-2 pr-3 text-right">Cv (kJ/kg·K)</th>
+              <th className="py-2 pr-3 text-right">
+                {hasDelta ? `Δh (${hUnit})` : `h (${hUnit})`}
+              </th>
+              <th className="py-2 pr-3 text-right">
+                {hasDelta ? `Δs (${sUnit})` : `s (${sUnit})`}
+              </th>
+              <th className="py-2 pr-3 text-right">Cp ({sUnit})</th>
+              <th className="py-2 pr-3 text-right">Cv ({sUnit})</th>
               <th className="py-2 pr-3">Durum</th>
               <th className="py-2">Not</th>
             </tr>
           </thead>
           <tbody className="divide-y divide-[var(--border)]">
-            {items.map((item) => (
-              <tr key={item.method}>
-                <td className="py-2 pr-3 font-medium text-[var(--text)] whitespace-nowrap">
-                  {item.method}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text)] whitespace-nowrap">
-                  {fmtOpt(item.z_factor, 5)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.density, 3)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.molar_mass, 3, 1000)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.enthalpy, 2)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.entropy, 4)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.cp, 4)}
-                </td>
-                <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
-                  {fmtOpt(item.cv, 4)}
-                </td>
-                <td className="py-2 pr-3 whitespace-nowrap">
-                  <span
-                    className="rounded-full px-2 py-0.5 text-[11px] font-medium"
-                    style={{
-                      backgroundColor: item.valid ? "var(--ok-bg)" : "var(--warn-bg)",
-                      color: item.valid ? "var(--ok-text)" : "var(--warn-text)",
-                    }}
-                  >
-                    {item.valid ? "Geçerli" : "Uyarı"}
-                  </span>
-                </td>
-                <td className="py-2 text-[var(--text-muted)]">{item.warning ?? "—"}</td>
-              </tr>
-            ))}
+            {items.map((item) => {
+              const hVal = hasDelta ? item.delta_enthalpy : item.enthalpy;
+              const sVal = hasDelta ? item.delta_entropy : item.entropy;
+              return (
+                <tr key={item.method}>
+                  <td className="py-2 pr-3 font-medium text-[var(--text)] whitespace-nowrap">
+                    {item.method}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text)] whitespace-nowrap">
+                    {fmtOpt(item.z_factor, 5)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(item.density, 3, rhoScale)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(item.molar_mass, 3, 1000)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(hVal, 2, hScale)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(sVal, 4, sScale)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(item.cp, 4, sScale)}
+                  </td>
+                  <td className="numeric py-2 pr-3 text-right font-mono text-[var(--text-muted)] whitespace-nowrap">
+                    {fmtOpt(item.cv, 4, sScale)}
+                  </td>
+                  <td className="py-2 pr-3 whitespace-nowrap">
+                    <span
+                      className="rounded-full px-2 py-0.5 text-[11px] font-medium"
+                      style={{
+                        backgroundColor: item.valid ? "var(--ok-bg)" : "var(--warn-bg)",
+                        color: item.valid ? "var(--ok-text)" : "var(--warn-text)",
+                      }}
+                    >
+                      {item.valid ? "Geçerli" : "Uyarı"}
+                    </span>
+                  </td>
+                  <td className="py-2 text-[var(--text-muted)]">{item.warning ?? "—"}</td>
+                </tr>
+              );
+            })}
           </tbody>
         </table>
       </div>
+      {hasDelta && (
+        <p className="text-[11px] text-[var(--text-muted)]">
+          Not: Δh ve Δs, her modelin kendi sıfır-referans (datum) farkını ortadan kaldırmak için
+          seçili standart koşula (T_std, P_std) göre fark olarak hesaplanmıştır.
+        </p>
+      )}
     </div>
   );
 }

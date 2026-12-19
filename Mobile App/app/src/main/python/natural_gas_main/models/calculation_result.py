@@ -32,6 +32,9 @@ class ActualConditionResults(BaseModel):
     surface_tension: Optional[float] = Field(default=None, description="Surface tension (N/m)")
     has_aqueous_phase: Optional[bool] = Field(default=None, description="Whether an aqueous phase is present")
     has_liquid_hc_phase: Optional[bool] = Field(default=None, description="Whether a liquid hydrocarbon phase is present")
+    phase_name: Optional[str] = Field(default=None, description="Detected fluid phase")
+    vapor_quality: Optional[float] = Field(default=None, description="Vapor quality Q in [0, 1] when two-phase")
+    phase_warning: Optional[str] = Field(default=None, description="Two-phase or metastable phase warning")
 
     model_config = {"frozen": False}
 
@@ -114,6 +117,7 @@ class PhaseEnvelopeData(BaseModel):
     cricondenbar_t: Optional[float] = Field(default=None, description="Temperature at cricondenbar pressure")
     critical_t: Optional[float] = Field(default=None, description="Critical point temperature")
     critical_p: Optional[float] = Field(default=None, description="Critical point pressure")
+    eos_used: Optional[str] = Field(default=None, description="EOS backend used to trace envelope")
 
     model_config = {"frozen": False}
 
@@ -127,6 +131,9 @@ class ZFactorComparison(BaseModel):
     molar_mass: Optional[float] = Field(default=None, description="Molar mass (kg/mol)")
     enthalpy: Optional[float] = Field(default=None, description="Specific enthalpy (kJ/kg)")
     entropy: Optional[float] = Field(default=None, description="Specific entropy (kJ/kg·K)")
+    delta_enthalpy: Optional[float] = Field(default=None, description="h(T,P) - h(T_std,P_std) in kJ/kg")
+    delta_entropy: Optional[float] = Field(default=None, description="s(T,P) - s(T_std,P_std) in kJ/(kg·K)")
+    reference_datum: Optional[str] = Field(default=None, description="EOS reference state note")
     cp: Optional[float] = Field(default=None, description="Specific heat at constant pressure (kJ/kg·K)")
     cv: Optional[float] = Field(default=None, description="Specific heat at constant volume (kJ/kg·K)")
     ppr: float = Field(..., description="Pseudo-reduced pressure")
@@ -166,6 +173,9 @@ class HydrateResults(BaseModel):
         default_factory=list,
         description="Warnings when an empirical model is outside its validity range"
     )
+    water_content_mg_sm3: Optional[float] = Field(default=None, description="Bukacek saturated water content (mg/Sm³)")
+    water_dew_point_k: Optional[float] = Field(default=None, description="Estimated water dew point (K) when Water present")
+    inhibitor_depression_k: Optional[float] = Field(default=None, description="Hammerschmidt hydrate depression (K) when MeOH/MEG/TEG present")
     
     model_config = {"frozen": False}
 
@@ -219,6 +229,8 @@ class CalculationResult(BaseModel):
             results.append(("Sınırlı Fallback Uyarısı", self.z_fallback_warning, ""))
         if self.backend_fallback_info:
             results.append(("Model Değişikliği", self.backend_fallback_info, ""))
+        if self.actual.phase_warning:
+            results.append(("Faz Uyarısı", self.actual.phase_warning, ""))
         
         # Density
         density_val, density_unit = ResultUnitConverter.convert_density(
@@ -226,7 +238,7 @@ class CalculationResult(BaseModel):
         )
         results.append(("Yoğunluk (Gerçek - ρ)", self._format_float(density_val, 4), density_unit))
         
-        results.append(("Mol Kütlesi (Karışım - M)", self._format_float(self.actual.molar_mass, 4), "kg/mol"))
+        results.append(("Mol Kütlesi (Karışım - M)", self._format_float(self.actual.molar_mass, 5), "kg/mol"))
         results.append(("Sıkıştırılabilirlik Faktörü (Z)", self._format_float(self.actual.compressibility_factor, 5), "-"))
 
         # Energy properties
@@ -276,11 +288,15 @@ class CalculationResult(BaseModel):
             std_density_val, std_density_unit = ResultUnitConverter.convert_density(
                 self.standard.density_std, prefs['density']
             )
-            results.append(("Yoğunluk (SCM - ρ_std)", f"{std_density_val:.4f}", std_density_unit.replace('m³', 'Sm³') if 'm³' in std_density_unit else std_density_unit))
+            if 'm³' in std_density_unit:
+                std_density_unit = std_density_unit.replace('m³', 'Sm³')
+            elif 'ft³' in std_density_unit:
+                std_density_unit = std_density_unit.replace('ft³', 'SCF')
+            results.append(("Yoğunluk (SCM - ρ_std)", self._format_float(std_density_val, 4), std_density_unit))
         else:
             results.append(("Yoğunluk (SCM - ρ_std)", "Hesaplanamadı", "-"))
         if self.standard.specific_gravity is not None:
-            results.append(("Bağıl Yoğunluk (SG - Hava=1)", f"{self.standard.specific_gravity:.4f}", "-"))
+            results.append(("Bağıl Yoğunluk (SG - Hava=1)", self._format_float(self.standard.specific_gravity, 4), "-"))
         else:
             results.append(("Bağıl Yoğunluk (SG - Hava=1)", "Hesaplanamadı", "-"))
         
@@ -297,23 +313,45 @@ class CalculationResult(BaseModel):
                 self.heating.lhv_mass, prefs['heating_value_mass']
             )
             
-            results.append(("Üst Isıl Değer (HHV)", f"{hhv_m_val:.4f}", hhv_m_unit))
-            results.append(("Alt Isıl Değer (LHV)", f"{lhv_m_val:.4f}", lhv_m_unit))
+            results.append(("Üst Isıl Değer (HHV)", self._format_float(hhv_m_val, 4), hhv_m_unit))
+            results.append(("Alt Isıl Değer (LHV)", self._format_float(lhv_m_val, 4), lhv_m_unit))
             
-            # Volume-based heating values
-            hhv_v_val, hhv_v_unit = ResultUnitConverter.convert_heating_value_volume(
-                self.heating.hhv_volume, prefs['heating_value_volume']
-            )
-            wobbe_val, wobbe_unit = ResultUnitConverter.convert_heating_value_volume(
-                self.heating.wobbe_index, prefs['heating_value_volume']
-            )
+            # Volume-based heating values: Btu/SCF uses reference T/P-scaled hhv_btu_scf directly
+            if prefs['heating_value_volume'] == 'Btu/SCF':
+                hhv_v_val = self.heating.hhv_btu_scf
+                ratio_lhv = (
+                    self.heating.lhv_volume / self.heating.hhv_volume
+                    if self.heating.hhv_volume > 0
+                    else 0.0
+                )
+                ratio_wobbe = (
+                    self.heating.wobbe_index / self.heating.hhv_volume
+                    if self.heating.hhv_volume > 0
+                    else 0.0
+                )
+                lhv_v_val = hhv_v_val * ratio_lhv
+                wobbe_val = hhv_v_val * ratio_wobbe
+                hhv_v_unit = "Btu/SCF"
+                lhv_v_unit = "Btu/SCF"
+                wobbe_unit = "Btu/SCF"
+            else:
+                hhv_v_val, hhv_v_unit = ResultUnitConverter.convert_heating_value_volume(
+                    self.heating.hhv_volume, prefs['heating_value_volume']
+                )
+                lhv_v_val, lhv_v_unit = ResultUnitConverter.convert_heating_value_volume(
+                    self.heating.lhv_volume, prefs['heating_value_volume']
+                )
+                wobbe_val, wobbe_unit = ResultUnitConverter.convert_heating_value_volume(
+                    self.heating.wobbe_index, prefs['heating_value_volume']
+                )
             
-            results.append(("HHV (Hacimsel)", f"{hhv_v_val:.4f}", hhv_v_unit))
-            results.append(("Wobbe İndeksi", f"{wobbe_val:.2f}", wobbe_unit))
+            results.append(("HHV (Hacimsel)", self._format_float(hhv_v_val, 4), hhv_v_unit))
+            results.append(("LHV (Hacimsel)", self._format_float(lhv_v_val, 4), lhv_v_unit))
+            results.append(("Wobbe İndeksi", self._format_float(wobbe_val, 2), wobbe_unit))
             
             # Always show Btu/SCF for reference if not already in that unit
             if prefs['heating_value_volume'] != 'Btu/SCF':
-                results.append(("HHV (Endüstriyel)", f"{self.heating.hhv_btu_scf:.2f}", "Btu/SCF"))
+                results.append(("HHV (Endüstriyel)", self._format_float(self.heating.hhv_btu_scf, 2), "Btu/SCF"))
 
             # Completeness warning: excluded components make HHV/Wobbe low
             if self.heating.missing_components:
@@ -351,9 +389,9 @@ class CalculationResult(BaseModel):
             elif 'ft³' in vol_std_unit:
                 vol_std_unit = vol_std_unit.replace('ft³', 'SCF')
             
-            results.append(("Girilen Hacim (ACM)", f"{vol_act_val:.4f}", vol_act_unit))
-            results.append(("Toplam Kütle", f"{mass_val:.4f}", mass_unit))
-            results.append(("Standart Hacim (SCM)", f"{vol_std_val:.4f}", vol_std_unit))
+            results.append(("Girilen Hacim (ACM)", self._format_float(vol_act_val, 4), vol_act_unit))
+            results.append(("Toplam Kütle", self._format_float(mass_val, 4), mass_unit))
+            results.append(("Standart Hacim (SCM)", self._format_float(vol_std_val, 4), vol_std_unit))
             
             # Normal Volume (NCM)
             if self.volume_conversion.normal_volume is not None:
@@ -362,9 +400,11 @@ class CalculationResult(BaseModel):
                 )
                 if 'm³' in vol_norm_unit:
                     vol_norm_unit = 'Nm³'
+                elif 'ft³' in vol_norm_unit:
+                    vol_norm_unit = 'NCF'
                 
-                results.append(("Normal Hacim (NCM)", f"{vol_norm_val:.4f}", vol_norm_unit))
-                results.append(("", f"@ 0°C, 101.325 kPa", "(Normal)"))
+                results.append(("Normal Hacim (NCM)", self._format_float(vol_norm_val, 4), vol_norm_unit))
+                results.append(("", "@ 0°C, 101.325 kPa", "(Normal)"))
             elif self.volume_conversion.normal_volume_error:
                 results.append(("Normal Hacim (NCM)", "Hesaplanamadı", "-"))
                 results.append(("Hata Detayı", self.volume_conversion.normal_volume_error, ""))
@@ -399,10 +439,28 @@ class CalculationResult(BaseModel):
                     return (label, "Model Desteklemiyor", unit)
                 return (label, self._format_float(value, decimals), unit)
 
-            results.append(("Taşınım Kaynağı", "NeqSim" if neqsim else "CoolProp", ""))
+            transport_source = (
+                "NeqSim"
+                if neqsim
+                else (
+                    f"{self.backend_used} / LGE"
+                    if self.backend_used in ("GERG-2008", "AGA8-Detail")
+                    else "CoolProp"
+                )
+            )
+            results.append(("Taşınım Kaynağı", transport_source, ""))
             results.append(_transport_row("Viskozite (μ)", viscosity, "cP", 4))
             results.append(_transport_row("Termal İletkenlik (k)", conductivity, "W/mK", 4))
-            results.append(_transport_row("Joule-Thomson Katsayısı", jt, "K/Pa", 6))
+            if jt is not None and math.isfinite(jt):
+                if unit_sys == UnitSystem.IMPERIAL:
+                    jt_disp = jt * 6894.757293168 * 1.8
+                    jt_unit = "°F/psi"
+                else:
+                    jt_disp = jt * 1e5
+                    jt_unit = "K/bar"
+                results.append(_transport_row("Joule-Thomson Katsayısı", jt_disp, jt_unit, 4))
+            else:
+                results.append(_transport_row("Joule-Thomson Katsayısı", None, "K/bar", 4))
             results.append(_transport_row("Yüzey Gerilimi (σ)", surface_tension, "N/m", 4))
             if neqsim and neqsim.has_aqueous_phase:
                 results.append(("Sulu Faz", "Mevcut", ""))
@@ -432,7 +490,7 @@ class CalculationResult(BaseModel):
             
             results.append(("İşletme Sıcaklığı", self._format_float(op_temp_disp, 2), t_unit))
             results.append(("İşletme Basıncı", self._format_float(op_pres_disp, 3), p_unit))
-            results.append(("Bağıl Yoğunluk (SG)", f"{self.hydrate.specific_gravity:.4f}", "-"))
+            results.append(("Bağıl Yoğunluk (SG)", self._format_float(self.hydrate.specific_gravity, 4), "-"))
             
             results.append(("Hammerschmidt Limit Sıcaklığı", self._format_float(t_hamm_disp, 2), t_unit))
             results.append(("Motiee Limit Sıcaklığı", self._format_float(t_mot_disp, 2), t_unit))
@@ -453,6 +511,25 @@ class CalculationResult(BaseModel):
             results.append(("Motiee Riski", format_risk(self.hydrate.risk_motiee), ""))
             results.append(("Towler-Mokhatab Riski", format_risk(self.hydrate.risk_towler_mokhatab), ""))
             results.append(("Hidrat Oluşum Riski (Ortalama)", format_risk(self.hydrate.risk_average), ""))
+
+            if self.hydrate.water_content_mg_sm3 is not None:
+                if unit_sys == UnitSystem.IMPERIAL:
+                    wc_disp = self.hydrate.water_content_mg_sm3 / 16.01846337
+                    wc_unit = "lb/MMscf"
+                else:
+                    wc_disp = self.hydrate.water_content_mg_sm3
+                    wc_unit = "mg/Sm³"
+                results.append(("Doygun Su İçeriği (Bukacek)", self._format_float(wc_disp, 2), wc_unit))
+            if self.hydrate.water_dew_point_k is not None:
+                wdp_disp = convert_temperature_from_K(self.hydrate.water_dew_point_k, t_unit)
+                results.append(("Su Çiy Noktası (Bukacek)", self._format_float(wdp_disp, 2), t_unit))
+            if self.hydrate.inhibitor_depression_k is not None:
+                inh_disp = (
+                    self.hydrate.inhibitor_depression_k * 1.8
+                    if unit_sys == UnitSystem.IMPERIAL
+                    else self.hydrate.inhibitor_depression_k
+                )
+                results.append(("İnhibitör Sıcaklık Düşümü (ΔT)", self._format_float(inh_disp, 2), t_unit))
 
             # Validity warnings for out-of-range empirical models
             for warning in self.hydrate.model_validity_warnings:

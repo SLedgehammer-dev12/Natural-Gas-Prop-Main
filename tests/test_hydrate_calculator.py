@@ -56,11 +56,11 @@ def test_hydrate_calculation_values():
     assert res.operating_pressure == pytest.approx(pres_pa)
 
     # Let's verify our hand calculated values:
-    # 1. Hammerschmidt
-    # p_psia = 1e6 / 6894.757 = 145.0377
-    # t_f_hamm = 8.9 * (145.0377^0.285) - 38.2 = -1.2952 °F
-    # t_k_hamm = (-1.2952 - 32) * 5/9 + 273.15 = 254.65 K
-    assert res.t_hydrate_hammerschmidt == pytest.approx(254.65, abs=0.5)
+    # 1. Hammerschmidt (1934): T(°F) = 8.9 * P(psia)^0.285
+    # p_psia = 1e6 / 6894.757293168 = 145.0377
+    # t_f_hamm = 8.9 * (145.0377^0.285) = 36.9048 °F
+    # t_k_hamm = (36.9048 - 32) * 5/9 + 273.15 = 275.87 K
+    assert res.t_hydrate_hammerschmidt == pytest.approx(275.87, abs=0.5)
 
     # 2. Motiee
     # t_f_motiee = 27.075 °F -> t_k_motiee = 270.41 K

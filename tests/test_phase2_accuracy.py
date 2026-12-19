@@ -169,7 +169,7 @@ class TestISO6976MissingComponents:
         assert ISO6976_DATA[gas]["density_ideal"] > 0
 
     @pytest.mark.parametrize("gas,expected_hhv", [
-        ("Neopentane", 48.940),
+        ("Neopentane", 48.774),
         ("n-Nonane", 48.190),
         ("n-Decane", 48.100),
     ])

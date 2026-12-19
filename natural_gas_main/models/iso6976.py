@@ -1,12 +1,13 @@
 """
 ISO 6976:2016 — Natural gas — Calculation of calorific values.
 
-Provides stoichiometric HHV/LHV calculation per the international standard.
-Values are at combustion reference temperature 25 °C (298.15 K) by default,
-with optional temperature correction factors.
+Provides stoichiometric HHV/LHV calculation per ISO 6976:2016.
+Base table ``ISO6976_DATA`` stores 15 °C (288.15 K), 101.325 kPa ideal-gas properties;
+``calculate_iso6976_full`` adjusts combustion enthalpy across combustion reference
+temperatures T1 (0 °C, 15 °C, 20 °C, 25 °C, 60 °F) and computes real-gas properties at
+metering conditions (T2, P2).
 
-Components not in this database fall back to the CoolProp component-based
-method; the caller is responsible for the fallback chain.
+Components not in this database fall back to CoolProp/reference methods.
 """
 
 ISO6976_DATA = {
@@ -14,171 +15,170 @@ ISO6976_DATA = {
         "hhv_mass": 55.575,
         "lhv_mass": 50.046,
         "hhv_vol": 37.706,
-        "lhv_vol": 33.948,
-        "density_ideal": 0.6784,
+        "lhv_vol": 33.955,
+        "density_ideal": 0.6785,
     },
     "Ethane": {
         "hhv_mass": 51.951,
         "lhv_mass": 47.521,
-        "hhv_vol": 66.065,
-        "lhv_vol": 60.423,
-        "density_ideal": 1.2719,
+        "hhv_vol": 66.066,
+        "lhv_vol": 60.432,
+        "density_ideal": 1.2717,
     },
     "Propane": {
         "hhv_mass": 50.368,
         "lhv_mass": 46.333,
-        "hhv_vol": 95.164,
-        "lhv_vol": 87.536,
-        "density_ideal": 1.8902,
+        "hhv_vol": 93.931,
+        "lhv_vol": 86.406,
+        "density_ideal": 1.8649,
     },
     "n-Propane": {
         "hhv_mass": 50.368,
         "lhv_mass": 46.333,
-        "hhv_vol": 95.164,
-        "lhv_vol": 87.536,
-        "density_ideal": 1.8902,
+        "hhv_vol": 93.931,
+        "lhv_vol": 86.406,
+        "density_ideal": 1.8649,
     },
     "n-Butane": {
         "hhv_mass": 49.546,
         "lhv_mass": 45.724,
-        "hhv_vol": 123.838,
-        "lhv_vol": 114.334,
-        "density_ideal": 2.5100,
+        "hhv_vol": 121.789,
+        "lhv_vol": 112.394,
+        "density_ideal": 2.4581,
     },
     "IsoButane": {
         "hhv_mass": 49.416,
         "lhv_mass": 45.594,
-        "hhv_vol": 123.413,
-        "lhv_vol": 113.872,
-        "density_ideal": 2.5072,
+        "hhv_vol": 121.470,
+        "lhv_vol": 112.075,
+        "density_ideal": 2.4581,
     },
     "n-Pentane": {
         "hhv_mass": 49.011,
         "lhv_mass": 45.367,
-        "hhv_vol": 153.065,
-        "lhv_vol": 141.865,
-        "density_ideal": 3.1259,
+        "hhv_vol": 149.552,
+        "lhv_vol": 138.433,
+        "density_ideal": 3.0514,
     },
     "Isopentane": {
         "hhv_mass": 48.939,
         "lhv_mass": 45.295,
-        "hhv_vol": 152.520,
-        "lhv_vol": 141.167,
-        "density_ideal": 3.1184,
+        "hhv_vol": 149.332,
+        "lhv_vol": 138.213,
+        "density_ideal": 3.0514,
+    },
+    "Neopentane": {
+        "hhv_mass": 48.774,
+        "lhv_mass": 45.146,
+        "hhv_vol": 148.829,
+        "lhv_vol": 137.759,
+        "density_ideal": 3.0514,
     },
     "n-Hexane": {
         "hhv_mass": 48.704,
         "lhv_mass": 45.105,
-        "hhv_vol": 182.976,
-        "lhv_vol": 169.500,
-        "density_ideal": 3.7610,
+        "hhv_vol": 177.507,
+        "lhv_vol": 164.390,
+        "density_ideal": 3.6446,
     },
     "n-Heptane": {
         "hhv_mass": 48.445,
         "lhv_mass": 44.887,
-        "hhv_vol": 212.631,
-        "lhv_vol": 197.011,
-        "density_ideal": 4.3915,
+        "hhv_vol": 205.300,
+        "lhv_vol": 190.222,
+        "density_ideal": 4.2378,
     },
     "n-Octane": {
         "hhv_mass": 48.227,
         "lhv_mass": 44.715,
-        "hhv_vol": 237.220,
-        "lhv_vol": 219.887,
-        "density_ideal": 4.9202,
+        "hhv_vol": 232.985,
+        "lhv_vol": 216.018,
+        "density_ideal": 4.8310,
+    },
+    "n-Nonane": {
+        "hhv_mass": 48.190,
+        "lhv_mass": 44.680,
+        "hhv_vol": 261.397,
+        "lhv_vol": 242.358,
+        "density_ideal": 5.4243,
+    },
+    "n-Decane": {
+        "hhv_mass": 48.100,
+        "lhv_mass": 44.600,
+        "hhv_vol": 289.447,
+        "lhv_vol": 268.385,
+        "density_ideal": 6.0176,
     },
     "Nitrogen": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 1.1651,
+        "density_ideal": 1.1848,
     },
     "CarbonDioxide": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 1.8299,
+        "density_ideal": 1.8613,
     },
     "Hydrogen": {
-        "hhv_mass": 141.771,
+        "hhv_mass": 141.948,
         "lhv_mass": 119.956,
-        "hhv_vol": 12.737,
-        "lhv_vol": 10.780,
-        "density_ideal": 0.08994,
+        "hhv_vol": 12.101,
+        "lhv_vol": 10.226,
+        "density_ideal": 0.08525,
     },
     "CarbonMonoxide": {
         "hhv_mass": 10.100,
         "lhv_mass": 10.100,
-        "hhv_vol": 12.636,
-        "lhv_vol": 12.636,
-        "density_ideal": 1.2504,
+        "hhv_vol": 11.964,
+        "lhv_vol": 11.964,
+        "density_ideal": 1.1846,
     },
     "HydrogenSulfide": {
         "hhv_mass": 16.495,
         "lhv_mass": 15.192,
-        "hhv_vol": 23.788,
-        "lhv_vol": 21.910,
-        "density_ideal": 1.5248,
+        "hhv_vol": 23.776,
+        "lhv_vol": 21.898,
+        "density_ideal": 1.4414,
     },
-    # Non-combustibles (zero HHV/LHV, density needed for mixture calc)
+    # Non-combustibles (zero HHV/LHV, 15 °C ideal density needed for mixture calc)
     "Oxygen": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 1.3310,
+        "density_ideal": 1.3533,
     },
     "Argon": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 1.6617,
+        "density_ideal": 1.6895,
     },
     "Helium": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 0.1664,
+        "density_ideal": 0.1693,
     },
     "Water": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 0.8040,
+        "density_ideal": 0.7619,
     },
     "Air": {
         "hhv_mass": 0.0,
         "lhv_mass": 0.0,
         "hhv_vol": 0.0,
         "lhv_vol": 0.0,
-        "density_ideal": 1.2922,
-    },
-    # Missing combustibles
-    "Neopentane": {
-        "hhv_mass": 48.940,
-        "lhv_mass": 45.300,
-        "hhv_vol": 152.520,
-        "lhv_vol": 141.167,
-        "density_ideal": 3.1184,
-    },
-    "n-Nonane": {
-        "hhv_mass": 48.190,
-        "lhv_mass": 44.680,
-        "hhv_vol": 267.150,
-        "lhv_vol": 247.700,
-        "density_ideal": 5.4769,
-    },
-    "n-Decane": {
-        "hhv_mass": 48.100,
-        "lhv_mass": 44.600,
-        "hhv_vol": 297.050,
-        "lhv_vol": 275.150,
-        "density_ideal": 5.9323,
+        "density_ideal": 1.2250,
     },
 }
 
@@ -334,6 +334,40 @@ def _get_mass_weights(mixture, format_name_func) -> dict | None:
     return {k: v / total for k, v in weighted.items()}
 
 
+# Reaction heat capacity difference dCp = sum(nu_prod * Cp_prod) - sum(nu_react * Cp_react)
+# in J/(mol·K) around 288.15 K (Kirchhoff's law: H(T1) = H(288.15) - dCp * (T1 - 288.15) / 1000).
+_DCP_COMB_J_MOL_K: dict[str, tuple[float, float]] = {
+    "Methane": (93.37, 9.76),
+    "Ethane": (145.47, 20.05),
+    "Propane": (193.39, 26.17),
+    "n-Propane": (193.39, 26.17),
+    "n-Butane": (236.85, 27.82),
+    "IsoButane": (238.88, 29.86),
+    "n-Pentane": (283.81, 32.98),
+    "Isopentane": (285.39, 34.56),
+    "Neopentane": (283.69, 32.86),
+    "n-Hexane": (329.98, 37.35),
+    "n-Heptane": (376.02, 41.58),
+    "n-Octane": (420.66, 44.42),
+    "n-Nonane": (468.19, 50.14),
+    "n-Decane": (514.24, 54.39),
+    "Hydrogen": (31.93, -9.88),
+    "CarbonMonoxide": (-7.12, -7.12),
+    "HydrogenSulfide": (36.88, -4.92),
+    "Water": (41.80, 0.0),
+}
+
+
+def _water_vapor_pressure_pa(temp_k: float) -> float:
+    """Buck saturation vapor pressure of water (Pa) over 273.15–373.15 K."""
+    import math
+
+    t_c = temp_k - 273.15
+    if t_c >= 0.0:
+        return 611.21 * math.exp((18.678 - t_c / 234.5) * (t_c / (257.14 + t_c)))
+    return 611.15 * math.exp((23.036 - t_c / 333.7) * (t_c / (279.82 + t_c)))
+
+
 def _interp_sqrt_b(triple: tuple[float, float, float], temp_k: float) -> float:
     """Interpolate summation factor sqrt(b_i) across 0 °C, 15 °C, and 20 °C."""
     b0, b15, b20 = triple
@@ -353,13 +387,20 @@ def calculate_iso6976_full(
     T_combustion_k: float = 288.15,
     T_metering_k: float = 288.15,
     P_metering_pa: float = 101325.0,
+    water_saturated: bool = False,
 ) -> dict[str, float] | None:
     """Calculate full ISO 6976:2016 real-gas calorific properties.
 
     Computes molar-to-mass/mass-to-molar conversion via ISO 6976 molar masses,
-    summation-factor compressibility Z(T2, P2), real volumetric HHV/LHV (MJ/m³),
-    relative density G, and Wobbe index (MJ/m³).
+    Kirchhoff combustion-temperature correction across T1, fuel-water condensation
+    heat L0(T1), summation-factor compressibility Z(T2, P2), real volumetric
+    HHV/LHV (MJ/m³), relative density G, Wobbe index (MJ/m³), and optional
+    Annex D water-saturated (wet) metering adjustment.
     """
+    # Virial summation-factor method is specified for low metering pressures near 1 atm.
+    if P_metering_pa <= 0 or P_metering_pa > 200_000.0 or T_metering_k <= 0 or T_combustion_k <= 0:
+        return None
+
     if format_name_func is None:
         try:
             from natural_gas_main.models.gas_data import GasMixture
@@ -398,16 +439,25 @@ def calculate_iso6976_full(
     if m_mix <= 0:
         return None
 
-    hhv_mass = 0.0
-    lhv_mass = 0.0
+    dt_comb = T_combustion_k - 288.15
+    hhv_molar_kj = 0.0
+    lhv_molar_kj = 0.0
     sqrt_b_mix = 0.0
     for iso_name, x, mw in mole_items:
-        w = (x * mw) / m_mix
         data = ISO6976_DATA[iso_name]
-        hhv_mass += w * data["hhv_mass"]
-        lhv_mass += w * data["lhv_mass"]
+        # Fuel-borne Water vapor condenses in HHV reaction products (L0 = 44.426 kJ/mol @ 15 °C)
+        base_hhv_molar = 44.426 if iso_name == "Water" else data["hhv_mass"] * mw
+        base_lhv_molar = 0.0 if iso_name == "Water" else data["lhv_mass"] * mw
+        dcp_sup, dcp_inf = _DCP_COMB_J_MOL_K.get(iso_name, (0.0, 0.0))
+        hhv_i = max(0.0, base_hhv_molar - dcp_sup * dt_comb / 1000.0) if (iso_name == "Water" or base_hhv_molar > 0) else 0.0
+        lhv_i = max(0.0, base_lhv_molar - dcp_inf * dt_comb / 1000.0) if base_lhv_molar > 0 else 0.0
+        hhv_molar_kj += x * hhv_i
+        lhv_molar_kj += x * lhv_i
         sqrt_b_tuple = ISO6976_EXTENDED[iso_name]["sqrt_b"]  # type: ignore[assignment]
         sqrt_b_mix += x * _interp_sqrt_b(sqrt_b_tuple, T_metering_k)  # type: ignore[arg-type]
+
+    hhv_mass = hhv_molar_kj / m_mix
+    lhv_mass = lhv_molar_kj / m_mix
 
     z_metering = max(0.5, 1.0 - (P_metering_pa / _P0_PA) * (sqrt_b_mix ** 2))
     z_air = max(0.5, 1.0 - (P_metering_pa / _P0_PA) * (_interp_sqrt_b(_SQRT_B_AIR, T_metering_k) ** 2))
@@ -417,12 +467,26 @@ def calculate_iso6976_full(
     density_real = (m_mix / 1000.0) / (z_metering * v_ideal_m3_mol)
     relative_density = (m_mix / _M_AIR) * (z_air / z_metering)
 
-    # ISO 6976:2016: real volumetric calorific value = mass CV * real density
+    # ISO 6976:2016: real volumetric calorific value (dry basis)
     hhv_vol = hhv_mass * density_real
     lhv_vol = lhv_mass * density_real
+
+    if water_saturated:
+        p_sat = _water_vapor_pressure_pa(T_metering_k)
+        y_w = min(0.99, max(0.0, p_sat / P_metering_pa))
+        dry_scale = 1.0 - y_w
+        hhv_vol *= dry_scale
+        lhv_vol *= dry_scale
+        m_w = 18.01528
+        m_wet = dry_scale * m_mix + y_w * m_w
+        relative_density = (m_wet / _M_AIR) * (z_air / z_metering)
+        density_real = (m_wet / 1000.0) / (z_metering * v_ideal_m3_mol)
+        if m_wet > 0:
+            hhv_mass = (dry_scale * hhv_molar_kj) / m_wet
+            lhv_mass = (dry_scale * lhv_molar_kj) / m_wet
+
     wobbe_index = hhv_vol / (relative_density ** 0.5) if relative_density > 0 else 0.0
 
-    _ = T_combustion_k  # mass-basis values follow ISO 6976 §8.3; metering volume drives volumetric CV
     return {
         "hhv_mass": hhv_mass,
         "lhv_mass": lhv_mass,

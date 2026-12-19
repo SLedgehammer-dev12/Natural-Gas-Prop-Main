@@ -93,10 +93,11 @@ def run_calculation(req: CalculateRequest) -> dict[str, Any]:
     return sanitize_non_finite(payload)
 
 
-def _point_payload(t_k: float, p_pa: float, actual: Any) -> dict[str, Any]:
+def _point_payload(t_k: float, p_pa: float, actual: Any, axis_value: float) -> dict[str, Any]:
     jt = actual.joule_thomson_coefficient
     jt_bar = jt * 1e5 if jt is not None and math.isfinite(jt) else None
     return {
+        "axis_value": axis_value,
         "t_k": t_k,
         "p_pa": p_pa,
         "temperature_c": t_k - 273.15,
@@ -114,8 +115,9 @@ def _point_payload(t_k: float, p_pa: float, actual: Any) -> dict[str, Any]:
     }
 
 
-def _error_point(t_k: float, p_pa: float, msg: str) -> dict[str, Any]:
+def _error_point(t_k: float, p_pa: float, msg: str, axis_value: float) -> dict[str, Any]:
     return {
+        "axis_value": axis_value,
         "t_k": t_k,
         "p_pa": p_pa,
         "temperature_c": t_k - 273.15,
@@ -149,9 +151,11 @@ def sweep(req: SweepRequest) -> dict[str, Any]:
 
     try:
         mixture = _build_mixture(req.components, req.fraction_type, req.normalize)
-        step_size = (req.end - req.start) / (req.steps - 1)
-        raw_axis_vals = [req.start + i * step_size for i in range(req.steps)]
-        grid: list[tuple[float, float]] = []
+        raw_axis_vals = [
+            req.end if i == req.steps - 1 else req.start + (req.end - req.start) * i / (req.steps - 1)
+            for i in range(req.steps)
+        ]
+        grid: list[tuple[float, float, float]] = []
         for val in raw_axis_vals:
             if req.sweep_axis == "pressure":
                 t_k = convert_temperature_to_K(req.fixed_value, req.temperature_unit)
@@ -161,56 +165,55 @@ def sweep(req: SweepRequest) -> dict[str, Any]:
                 p_pa = convert_pressure_to_Pa(req.fixed_value, req.pressure_unit)
             validate_temperature(t_k)
             validate_pressure(p_pa)
-            grid.append((t_k, p_pa))
+            grid.append((t_k, p_pa, val))
     except (ValidationError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
-    use_aga8 = backend in ("GERG-2008", "AGA8-Detail") and PYAGA8_AVAILABLE
     calc = ThermoCalculator()
+    use_aga8 = (
+        backend in ("GERG-2008", "AGA8-Detail")
+        and PYAGA8_AVAILABLE
+        and not calc._has_non_aga8_components(mixture)
+    )
     backend_used = backend
-    cp_state = None
+    if not use_aga8 and backend in ("GERG-2008", "AGA8-Detail"):
+        backend_used = "SRK" if mixture.check_heos_compatibility() else "HEOS"
+    elif backend == "HEOS" and mixture.check_heos_compatibility():
+        backend_used = "SRK"
 
     if not use_aga8:
-        import CoolProp.CoolProp as CP
-
-        if backend == "HEOS" and mixture.check_heos_compatibility():
-            backend_used = "SRK"
+        # Validate that a CoolProp backend works for this mixture; fall back cleanly.
+        t0, p0, _ = grid[0]
         try:
-            cp_state = CP.AbstractState(backend_used, mixture.to_coolprop_string())
-            fractions = mixture.get_decimal_fractions()
-            if mixture.fraction_type == "molar":
-                cp_state.set_mole_fractions(fractions)
-            else:
-                cp_state.set_mass_fractions(fractions)
+            calc._create_state(mixture, t0, p0, backend_used)
         except Exception as exc:
-            if backend_used != "SRK":
-                backend_used = "SRK"
+            fallback_order = [b for b in ("HEOS", "SRK", "PR") if b != backend_used]
+            if backend_used == "HEOS" or mixture.check_heos_compatibility():
+                fallback_order = [b for b in ("SRK", "PR") if b != backend_used]
+            last_exc: Exception = exc
+            for fb in fallback_order:
                 try:
-                    cp_state = CP.AbstractState("SRK", mixture.to_coolprop_string())
-                    fractions = mixture.get_decimal_fractions()
-                    if mixture.fraction_type == "molar":
-                        cp_state.set_mole_fractions(fractions)
-                    else:
-                        cp_state.set_mass_fractions(fractions)
+                    calc._create_state(mixture, t0, p0, fb)
+                    backend_used = fb
+                    break
                 except Exception as exc2:
-                    raise HTTPException(status_code=422, detail=str(exc2)) from exc2
+                    last_exc = exc2
             else:
-                raise HTTPException(status_code=422, detail=str(exc)) from exc
+                raise HTTPException(status_code=422, detail=str(last_exc)) from last_exc
 
     points: list[dict[str, Any]] = []
-    for t_k, p_pa in grid:
+    for t_k, p_pa, axis_val in grid:
         try:
             if use_aga8:
                 actual = calculate_aga8(mixture, t_k, p_pa, backend_used)
             else:
-                import CoolProp.CoolProp as CP
-
-                assert cp_state is not None
-                cp_state.update(CP.PT_INPUTS, p_pa, t_k)
-                actual = calc._calculate_actual_conditions(cp_state)
-            points.append(_point_payload(t_k, p_pa, actual))
+                # Create a clean state per point so 2-phase/failed points never poison subsequent points
+                # and cubic BIPs from Wave 2 apply consistently.
+                state = calc._create_state(mixture, t_k, p_pa, backend_used)
+                actual = calc._calculate_actual_conditions(state)
+            points.append(_point_payload(t_k, p_pa, actual, axis_val))
         except Exception as exc:
-            points.append(_error_point(t_k, p_pa, str(exc)))
+            points.append(_error_point(t_k, p_pa, str(exc), axis_val))
 
     return sanitize_non_finite(
         {

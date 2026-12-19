@@ -132,8 +132,9 @@ class TestThermoCalculatorNeqSimHeatingValues:
         assert result.lhv_mass > 0
 
     @patch("natural_gas_main.models.calculator.NEQSIM_AVAILABLE", True)
+    @patch("natural_gas_main.models.calculator.is_iso6976_compatible", return_value=False)
     @patch("natural_gas_main.models.calculator.get_neqsim_iso6976")
-    def test_neqsim_iso_fallback_when_returns_none(self, mock_get_iso, simple_mixture):
+    def test_neqsim_iso_fallback_when_returns_none(self, mock_get_iso, _mock_iso_compat, simple_mixture):
         from natural_gas_main.models.calculator import ThermoCalculator
 
         mock_get_iso.return_value = None
@@ -149,9 +150,10 @@ class TestThermoCalculatorNeqSimHeatingValues:
         assert result.calculation_method == "CoolProp yerleşik"
         mock_builtin.assert_called_once()
 
+    @patch("natural_gas_main.models.calculator.is_iso6976_compatible", return_value=False)
     @patch("natural_gas_main.models.calculator.NEQSIM_AVAILABLE", True)
     @patch("natural_gas_main.models.calculator.get_neqsim_iso6976")
-    def test_neqsim_iso_fallback_when_returns_zero_gcv(self, mock_get_iso, simple_mixture):
+    def test_neqsim_iso_fallback_when_returns_zero_gcv(self, mock_get_iso, _mock_iso_compat, simple_mixture):
         from natural_gas_main.models.calculator import ThermoCalculator
 
         mock_get_iso.return_value = {"gcv_kj_m3": 0.0, "lcv_kj_m3": 0.0, "wobbe_kj_m3": 0.0}
@@ -166,9 +168,10 @@ class TestThermoCalculatorNeqSimHeatingValues:
         assert result is not None
         assert result.calculation_method == "CoolProp yerleşik"
 
+    @patch("natural_gas_main.models.calculator.is_iso6976_compatible", return_value=False)
     @patch("natural_gas_main.models.calculator.NEQSIM_AVAILABLE", True)
     @patch("natural_gas_main.models.calculator.get_neqsim_iso6976")
-    def test_neqsim_iso_exception_falls_through(self, mock_get_iso, simple_mixture):
+    def test_neqsim_iso_exception_falls_through(self, mock_get_iso, _mock_iso_compat, simple_mixture):
         from natural_gas_main.models.calculator import ThermoCalculator
 
         mock_get_iso.side_effect = RuntimeError("NeqSim error")
@@ -188,12 +191,13 @@ class TestThermoCalculatorNeqSimHeatingValues:
 
         calc = ThermoCalculator()
         with patch("natural_gas_main.models.calculator.NEQSIM_AVAILABLE", False):
-            with patch("natural_gas_main.models.calculator.get_neqsim_iso6976") as mock_get_iso:
-                with patch.object(calc, '_calculate_heating_values_builtin') as mock_builtin:
-                    mock_builtin.return_value = (50.0, 45.0)
-                    result = calc._calculate_heating_values(
-                        simple_mixture, 1.0, 0.65, "neqsim-srk", 288.15, 101325.0
-                    )
+            with patch("natural_gas_main.models.calculator.is_iso6976_compatible", return_value=False):
+                with patch("natural_gas_main.models.calculator.get_neqsim_iso6976") as mock_get_iso:
+                    with patch.object(calc, '_calculate_heating_values_builtin') as mock_builtin:
+                        mock_builtin.return_value = (50.0, 45.0)
+                        result = calc._calculate_heating_values(
+                            simple_mixture, 1.0, 0.65, "neqsim-srk", 288.15, 101325.0
+                        )
 
         mock_get_iso.assert_not_called()
         assert result is not None

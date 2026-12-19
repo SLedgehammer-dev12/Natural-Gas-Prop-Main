@@ -83,6 +83,116 @@ def lee_gonzalez_eakin_viscosity_cp(
     return mu if math.isfinite(mu) and mu > 0 else None
 
 
+def _heos_transport_lookup(
+    mixture: Any,
+    temperature_k: float,
+    pressure_pa: float,
+    prop: str,
+) -> Optional[float]:
+    """Try CoolProp HEOS transport property for mixtures supported by HEOS."""
+    if mixture is None or not math.isfinite(temperature_k) or not math.isfinite(pressure_pa):
+        return None
+    try:
+        if mixture.check_heos_compatibility():
+            return None
+        import CoolProp.CoolProp as CP
+
+        st = CP.AbstractState("HEOS", mixture.to_coolprop_string())
+        fractions = mixture.get_decimal_fractions()
+        if mixture.fraction_type == "molar":
+            st.set_mole_fractions(fractions)
+        else:
+            st.set_mass_fractions(fractions)
+        st.update(CP.PT_INPUTS, pressure_pa, temperature_k)
+        val = st.viscosity() / 0.001 if prop == "viscosity" else st.conductivity()
+        return float(val) if val is not None and math.isfinite(val) and val > 0 else None
+    except Exception:
+        return None
+
+
+def estimate_gas_viscosity_cp(
+    mixture: Any,
+    temperature_k: float,
+    pressure_pa: float,
+    density_kg_m3: float,
+    molar_mass_kg_mol: float,
+) -> Optional[float]:
+    """Estimate natural gas viscosity (cP) via CoolProp HEOS or CKB-corrected LGE."""
+    mu_heos = _heos_transport_lookup(mixture, temperature_k, pressure_pa, "viscosity")
+    if mu_heos is not None:
+        return mu_heos
+
+    mu = lee_gonzalez_eakin_viscosity_cp(temperature_k, density_kg_m3, molar_mass_kg_mol)
+    if mu is None:
+        return None
+
+    # Carr-Kobayashi-Burrows (1954) additive corrections for N2, CO2, H2S
+    if mixture is not None:
+        try:
+            mole_fracs = mixture.to_molar_fractions()
+            sg = max(0.2, (molar_mass_kg_mol * 1000.0) / 28.96546)
+            log_sg = math.log10(sg)
+            y_n2 = 0.0
+            y_co2 = 0.0
+            y_h2s = 0.0
+            for raw_name, y in mole_fracs.items():
+                cp_name = mixture._format_gas_name_for_coolprop(raw_name).lower()
+                if cp_name == "nitrogen":
+                    y_n2 += y
+                elif cp_name == "carbondioxide":
+                    y_co2 += y
+                elif cp_name == "hydrogensulfide":
+                    y_h2s += y
+            d_n2 = y_n2 * (8.48e-3 * log_sg + 9.59e-3)
+            d_co2 = y_co2 * (9.08e-3 * log_sg + 6.24e-3)
+            d_h2s = y_h2s * (8.49e-3 * log_sg + 3.73e-3)
+            mu_corr = mu + d_n2 + d_co2 + d_h2s
+            if math.isfinite(mu_corr) and mu_corr > 0:
+                mu = mu_corr
+        except Exception:
+            pass
+    return mu
+
+
+def estimate_thermal_conductivity_w_mk(
+    mixture: Any,
+    temperature_k: float,
+    pressure_pa: float,
+    density_kg_m3: float,
+    molar_mass_kg_mol: float,
+    cp_kj_kg_k: Optional[float],
+    cv_kj_kg_k: Optional[float],
+    viscosity_cp: Optional[float],
+) -> Optional[float]:
+    """Estimate gas thermal conductivity (W/m·K) via HEOS or Modified Eucken + dense correction."""
+    k_heos = _heos_transport_lookup(mixture, temperature_k, pressure_pa, "conductivity")
+    if k_heos is not None:
+        return k_heos
+
+    if (
+        viscosity_cp is None
+        or cv_kj_kg_k is None
+        or not math.isfinite(viscosity_cp)
+        or not math.isfinite(cv_kj_kg_k)
+        or viscosity_cp <= 0
+        or cv_kj_kg_k <= 0
+        or molar_mass_kg_mol <= 0
+    ):
+        return None
+
+    _ = cp_kj_kg_k
+    mu_pa_s = viscosity_cp * 0.001
+    cv_j_kg_k = cv_kj_kg_k * 1000.0
+    r_spec = 8.314462618 / molar_mass_kg_mol
+    # Modified Eucken (low-pressure dilute gas)
+    k_0 = mu_pa_s * (1.32 * cv_j_kg_k + 1.77 * r_spec)
+    # Dense-gas pressure enhancement (Stiel-Thodos style exponential on reduced density)
+    rho_pc_approx = 180.0
+    rho_r = max(0.0, density_kg_m3 / rho_pc_approx) if math.isfinite(density_kg_m3) else 0.0
+    k_est = k_0 + 0.0045 * (math.exp(0.6 * min(rho_r, 3.0)) - 1.0)
+    return k_est if math.isfinite(k_est) and k_est > 0 else None
+
+
 def _run_aga8_engine(engine: Any, method: str, temperature_k: float, pressure_pa: float) -> None:
     """Execute pyaga8 density and property calculations."""
     try:
@@ -91,7 +201,11 @@ def _run_aga8_engine(engine: Any, method: str, temperature_k: float, pressure_pa
         else:
             engine.calc_density()
         engine.calc_properties()
-    except Exception as e:
+    except (KeyboardInterrupt, SystemExit):
+        raise
+    except BaseException as e:
+        # pyo3_runtime.PanicException inherits from BaseException, not Exception;
+        # normalize into ValueError so caller fallback chains keep working.
         raise ValueError(
             f"AGA8 {method} density calculation failed at "
             f"T={temperature_k} K, P={pressure_pa} Pa: {e}"
@@ -135,18 +249,15 @@ def calculate_aga8(
     mole_fractions = mixture.to_molar_fractions()
 
     sum_fractions = 0.0
-    mapped_count = 0
     unmapped_gases = []
-    mapped_aga8_names = []
+    aga8_totals: Dict[str, float] = {}
     for gas_name, val in mole_fractions.items():
         coolprop_name = mixture._format_gas_name_for_coolprop(gas_name).lower()
         aga8_name = AGA8_MAPPING.get(coolprop_name)
         if aga8_name:
-            setattr(comp, aga8_name, getattr(comp, aga8_name, 0.0) + val)
+            # Accumulate in Python dict because pyaga8.Composition attributes are write-only
+            aga8_totals[aga8_name] = aga8_totals.get(aga8_name, 0.0) + val
             sum_fractions += val
-            mapped_count += 1
-            if aga8_name not in mapped_aga8_names:
-                mapped_aga8_names.append(aga8_name)
         else:
             unmapped_gases.append(gas_name)
             logger.warning(
@@ -155,7 +266,7 @@ def calculate_aga8(
 
     if sum_fractions < 0.95:
         raise ValueError(
-            f"AGA8 için geçerli gazların toplamı {sum_fractions} (< 0.95). "
+            f"AGA8 için geçerli gazların toplamı {sum_fractions:.4f} (< 0.95). "
             f"Atlanan bileşenler: {', '.join(unmapped_gases)}. AGA8 kullanılamaz."
         )
 
@@ -164,12 +275,13 @@ def calculate_aga8(
             f"AGA8'de tanınmayan eser bileşenler: {', '.join(unmapped_gases)}. "
             f"Bunlar yoksayılacak, kalan oranlar yeniden ölçeklenecek."
         )
-        # Do NOT raise — rescale below like the normal 1e-5 path
 
     if abs(sum_fractions - 1.0) > 1e-5:
-        for aga8_name in mapped_aga8_names:
-            current = getattr(comp, aga8_name)
+        for aga8_name, current in aga8_totals.items():
             setattr(comp, aga8_name, current / sum_fractions)
+    else:
+        for aga8_name, current in aga8_totals.items():
+            setattr(comp, aga8_name, current)
 
     engine: Any = pyaga8.Gerg2008() if method == "GERG-2008" else pyaga8.Detail()
     try:
@@ -216,8 +328,20 @@ def calculate_aga8(
         if isinstance(raw_jt, (int, float)) and math.isfinite(raw_jt)
         else None
     )
-    viscosity_cp = lee_gonzalez_eakin_viscosity_cp(
-        temperature_k, density_kg_m3, molar_mass_kg_mol
+    viscosity_cp = estimate_gas_viscosity_cp(
+        mixture, temperature_k, pressure_pa, density_kg_m3, molar_mass_kg_mol
+    )
+    cp_kj_kg_k = engine.cp / engine.mm
+    cv_kj_kg_k = engine.cv / engine.mm
+    k_therm = estimate_thermal_conductivity_w_mk(
+        mixture,
+        temperature_k,
+        pressure_pa,
+        density_kg_m3,
+        molar_mass_kg_mol,
+        cp_kj_kg_k,
+        cv_kj_kg_k,
+        viscosity_cp,
     )
 
     return ActualConditionResults(
@@ -229,10 +353,11 @@ def calculate_aga8(
         internal_energy=engine.u / engine.mm,
         enthalpy=engine.h / engine.mm,
         entropy=engine.s / engine.mm,
-        cp=engine.cp / engine.mm,
-        cv=engine.cv / engine.mm,
+        cp=cp_kj_kg_k,
+        cv=cv_kj_kg_k,
         isentropic_exponent=engine.kappa,
         speed_of_sound=engine.w,
         viscosity=viscosity_cp,
+        thermal_conductivity=k_therm,
         joule_thomson_coefficient=jt_k_per_pa,
     )

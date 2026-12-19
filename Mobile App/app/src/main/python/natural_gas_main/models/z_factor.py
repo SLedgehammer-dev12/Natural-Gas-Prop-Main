@@ -99,22 +99,22 @@ class StandingKatzZFactor:
         self._props_cache: Dict[str, tuple] = {}
 
     def pseudo_critical(self, mixture: GasMixture) -> PseudoCriticalProperties:
-        """Calculate Kay-rule pseudo-critical properties.
+        """Calculate Stewart-Burkhardt-Voo (SBV) pseudo-critical properties.
 
-        Applies Wichert-Aziz (1972) correction when H₂S and/or CO₂
-        are present in the mixture.
+        Applies Wichert-Aziz (1972) correction when H₂S and/or CO₂ are present
+        within the correlation's validity limits.
         """
         mole_fractions = self._mole_fractions(mixture)
         # Normalize raw user names (e.g. "H2S", "CO2", "Metan") to standard
         # CoolProp names so acid-gas lookups below work for any input alias.
-        # Aliases that map to the same CoolProp name are merged.
         std_fractions: Dict[str, float] = {}
         for name, x in mole_fractions.items():
             key = GasMixture._format_gas_name_for_coolprop(name)
             std_fractions[key] = std_fractions.get(key, 0.0) + x
 
-        tpc = 0.0
-        ppc = 0.0
+        sbv_j_lin = 0.0
+        sbv_j_sqrt = 0.0
+        sbv_k = 0.0
         molar_mass = 0.0
 
         for cp_name, x in std_fractions.items():
@@ -125,11 +125,20 @@ class StandingKatzZFactor:
                     self.cp.PropsSI("M", cp_name),
                 )
             tc, pc, mw = self._props_cache[cp_name]
-            tpc += x * tc
-            ppc += x * pc
+            ratio = tc / pc
+            sqrt_ratio = math.sqrt(ratio)
+            sbv_j_lin += x * ratio
+            sbv_j_sqrt += x * sqrt_ratio
+            sbv_k += x * (tc / math.sqrt(pc))
             molar_mass += x * mw
 
-        if tpc <= 0 or ppc <= 0 or molar_mass <= 0:
+        j_sbv = (sbv_j_lin / 3.0) + (2.0 / 3.0) * (sbv_j_sqrt ** 2)
+        if j_sbv <= 0 or sbv_k <= 0 or molar_mass <= 0:
+            raise ValueError("Pseudo-critical properties could not be calculated")
+
+        tpc = (sbv_k ** 2) / j_sbv
+        ppc = tpc / j_sbv
+        if tpc <= 0 or ppc <= 0:
             raise ValueError("Pseudo-critical properties could not be calculated")
 
         y_h2s = std_fractions.get("HydrogenSulfide", 0.0)
@@ -137,7 +146,14 @@ class StandingKatzZFactor:
         total_acid = y_h2s + y_co2
 
         if total_acid > 1e-6:
-            tpc, ppc = self._wichert_aziz(tpc, ppc, y_h2s, y_co2, total_acid)
+            if y_co2 <= 0.544 and y_h2s <= 0.738 and total_acid <= 0.85:
+                tpc, ppc = self._wichert_aziz(tpc, ppc, y_h2s, y_co2, total_acid)
+            else:
+                _logger.warning(
+                    f"Wichert-Aziz validity exceeded (y_CO2={y_co2:.3f}<=0.544, "
+                    f"y_H2S={y_h2s:.3f}<=0.738, total={total_acid:.3f}<=0.85); "
+                    "using uncorrected SBV pseudo-critical properties."
+                )
 
         return PseudoCriticalProperties(tpc, ppc, molar_mass)
 
@@ -194,21 +210,28 @@ class StandingKatzZFactor:
         y_n2: float = 0.0,
         y_co2: float = 0.0,
         y_h2s: float = 0.0,
+        y_h2: float = 0.0,
     ) -> PseudoCriticalProperties:
         """Sutton (1985) pseudo-critical correlation from specific gravity.
 
         Use when full gas composition is unknown. Estimates pseudo-critical
-        T and P from SG and non-hydrocarbon impurities.
+        T and P from SG and non-hydrocarbon impurities (N₂, CO₂, H₂S, H₂).
 
         Reference: Sutton, R.P. (1985), SPE 14265.
 
         Returns PseudoCriticalProperties in K and Pa.
         """
-        y_hc = 1.0 - y_n2 - y_co2 - y_h2s
+        y_hc = 1.0 - y_n2 - y_co2 - y_h2s - y_h2
         if y_hc <= 0:
             raise ValueError("Hydrocarbon fraction must be > 0 for Sutton correlation")
 
-        raw_sg_hc = (sg_gas - 0.9672 * y_n2 - 1.5195 * y_co2 - 1.1767 * y_h2s) / y_hc
+        raw_sg_hc = (
+            sg_gas
+            - 0.9672 * y_n2
+            - 1.5195 * y_co2
+            - 1.1767 * y_h2s
+            - 0.0696 * y_h2
+        ) / y_hc
         if raw_sg_hc < 0.55:
             _logger.debug(
                 f"Sutton SG_hc clamped to 0.55 (raw={raw_sg_hc:.3f}); "
@@ -219,19 +242,31 @@ class StandingKatzZFactor:
         tpc_hc_f = 169.2 + 349.5 * sg_hc - 74.0 * sg_hc ** 2
         ppc_hc_psi = 756.8 - 131.0 * sg_hc - 3.6 * sg_hc ** 2
 
-        tpc_f = y_hc * tpc_hc_f + y_n2 * 227.3 + y_co2 * 548.0 + y_h2s * 672.0
-        ppc_psi = y_hc * ppc_hc_psi + y_n2 * 493.0 + y_co2 * 1071.0 + y_h2s * 1306.0
+        tpc_f = (
+            y_hc * tpc_hc_f
+            + y_n2 * 227.3
+            + y_co2 * 548.0
+            + y_h2s * 672.0
+            + y_h2 * 59.7
+        )
+        ppc_psi = (
+            y_hc * ppc_hc_psi
+            + y_n2 * 493.0
+            + y_co2 * 1071.0
+            + y_h2s * 1306.0
+            + y_h2 * 188.1
+        )
 
         tpc_k = tpc_f * 5.0 / 9.0
-        ppc_pa = ppc_psi * 6894.757
+        ppc_pa = ppc_psi * 6894.757293168
 
         total_acid = y_co2 + y_h2s
-        if total_acid > 0.01:
+        if total_acid > 1e-6 and y_co2 <= 0.544 and y_h2s <= 0.738 and total_acid <= 0.85:
             tpc_k, ppc_pa = StandingKatzZFactor._wichert_aziz(
                 tpc_k, ppc_pa, y_h2s, y_co2, total_acid
             )
 
-        molar_mass = sg_gas * 28.9625 / 1000.0
+        molar_mass = sg_gas * 28.96546 / 1000.0
         return PseudoCriticalProperties(tpc_k, ppc_pa, molar_mass)
 
     def estimates(
@@ -265,9 +300,19 @@ class StandingKatzZFactor:
         return estimates
 
     def ann10(self, ppr: float, tpr: float) -> float:
+        if not self._is_valid_range(ppr, tpr):
+            raise ValueError(
+                f"ANN10 input out of valid range: "
+                f"Ppr={ppr:.3f} (need 0–30), Tpr={tpr:.3f} (need 1.0–3.0)"
+            )
         return self._ann(ppr, tpr, self.WB1_10, self.WB2_10, self.WB3_10)
 
     def ann5(self, ppr: float, tpr: float) -> float:
+        if not self._is_valid_range(ppr, tpr):
+            raise ValueError(
+                f"ANN5 input out of valid range: "
+                f"Ppr={ppr:.3f} (need 0–30), Tpr={tpr:.3f} (need 1.0–3.0)"
+            )
         return self._ann(ppr, tpr, self.WB1_5, self.WB2_5, self.WB3_5)
 
     def dak(self, ppr: float, tpr: float) -> float:

@@ -40,6 +40,26 @@ COOLPROP_NAME_MAP = {
     'c10': 'n-Decane',
     'c11': 'n-Undecane',
     'c12': 'n-Dodecane',
+    # Molecular formula aliases
+    'ch4': 'Methane',
+    'c2h6': 'Ethane',
+    'c3h8': 'n-Propane',
+    'c4h10': 'n-Butane',
+    'ic4h10': 'IsoButane',
+    'nc4h10': 'n-Butane',
+    'c5h12': 'n-Pentane',
+    'ic5h12': 'Isopentane',
+    'c6h14': 'n-Hexane',
+    'c7h16': 'n-Heptane',
+    'c8h18': 'n-Octane',
+    'c9h20': 'n-Nonane',
+    'c10h22': 'n-Decane',
+    'c2h4': 'Ethylene',
+    'c3h6': 'Propylene',
+    'so2': 'SulfurDioxide',
+    'cos': 'CarbonylSulfide',
+    'nh3': 'Ammonia',
+    'ch3oh': 'Methanol',
     # Full names (original mappings)
     'methane': 'Methane',
     'ethane': 'Ethane',
@@ -138,6 +158,20 @@ COOLPROP_NAME_MAP = {
     'etilen': 'Ethylene',
     'propilen': 'Propylene',
 }
+
+
+_FUZZY_BLOCKLIST = frozenset({
+    "ethanol",
+    "toluene",
+    "benzene",
+    "xylene",
+    "propanol",
+    "butanol",
+    "acetone",
+    "c6+",
+    "c7+",
+    "c8+",
+})
 
 
 class GasComponent(BaseModel):
@@ -355,8 +389,8 @@ class GasMixture(BaseModel):
         """
         Attempt fuzzy-matched gas name when exact mapping is not found.
 
-        Uses difflib to find the closest known gas name. If no match
-        exceeds a similarity threshold, returns the original name as-is.
+        Uses difflib to find the closest known gas name. Avoids corrupting short
+        chemical formulas, alphanumeric pseudocomponents, or distinct chemicals.
 
         Args:
             clean_name: Lowercase, space-removed input name.
@@ -364,12 +398,21 @@ class GasMixture(BaseModel):
         Returns:
             Fuzzy-matched CoolProp name, or original name if no good match.
         """
+        if clean_name in COOLPROP_NAME_MAP:
+            return COOLPROP_NAME_MAP[clean_name]
+        if (
+            len(clean_name) <= 4
+            or any(ch.isdigit() for ch in clean_name)
+            or clean_name in _FUZZY_BLOCKLIST
+        ):
+            return clean_name
+
         ratios = [
             (name, difflib.SequenceMatcher(None, clean_name, name).ratio())
             for name in COOLPROP_NAME_MAP
         ]
         best = max(ratios, key=lambda x: x[1])
-        if best[1] >= 0.65:
+        if best[1] >= 0.80:
             return COOLPROP_NAME_MAP[best[0]]
         return clean_name
     

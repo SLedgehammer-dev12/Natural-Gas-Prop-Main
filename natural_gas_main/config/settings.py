@@ -176,13 +176,12 @@ class AppConfig(BaseModel):
             "Methane", "Ethane", "n-Propane", "Propane", "n-Butane", "IsoButane",
             "Isobutane", "n-Pentane", "Isopentane", "Neopentane", "n-Hexane",
             "Isohexane", "n-Heptane", "n-Octane", "n-Nonane", "n-Decane",
-            "n-Undecane", "n-Dodecane", "Nitrogen", "CarbonDioxide",
+            "Nitrogen", "CarbonDioxide",
             "HydrogenSulfide", "CarbonylSulfide", "SulfurDioxide", "Water",
             "Hydrogen", "Oxygen", "Argon", "Helium", "CarbonMonoxide",
             "Ethylene", "Propylene", "1-Butene", "IsoButene", "cis-2-Butene",
             "trans-2-Butene", "CycloPropane", "Cyclopentane", "CycloHexane",
-            "Ammonia", "Neon", "Krypton", "Xenon",
-            "Methanol"
+            "Neon", "Krypton", "Xenon",
         ],
         description="Gases compatible with HEOS backend for mixtures"
     )

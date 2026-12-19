@@ -5,7 +5,7 @@ from __future__ import annotations
 import math
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, model_validator
 
 
 class ComponentInput(BaseModel):
@@ -17,9 +17,9 @@ class CalculateRequest(BaseModel):
     components: list[ComponentInput] = Field(..., min_length=1, max_length=20)
     fraction_type: Literal["molar", "mass"] = "molar"
     normalize: bool = False
-    temperature: float = Field(..., ge=-273.15, le=10000.0, allow_inf_nan=False)
+    temperature: float = Field(..., ge=-459.67, le=10000.0, allow_inf_nan=False)
     temperature_unit: str = Field(default="°C", min_length=1, max_length=16)
-    pressure: float = Field(..., ge=-10.0, le=1e9, allow_inf_nan=False)
+    pressure: float = Field(..., ge=-15.0, le=1e9, allow_inf_nan=False)
     pressure_unit: str = Field(default="bar(a)", min_length=1, max_length=16)
     volume: Optional[float] = Field(default=None, gt=0, le=1e12, allow_inf_nan=False)
     volume_unit: str = Field(default="m³", min_length=1, max_length=16)
@@ -34,12 +34,18 @@ class SweepRequest(BaseModel):
     normalize: bool = False
     backend: str = Field(default="GERG-2008", min_length=1, max_length=64)
     sweep_axis: Literal["pressure", "temperature"] = "pressure"
-    start: float = Field(..., ge=-273.15, le=1e9, allow_inf_nan=False)
-    end: float = Field(..., ge=-273.15, le=1e9, allow_inf_nan=False)
+    start: float = Field(..., ge=-459.67, le=1e9, allow_inf_nan=False)
+    end: float = Field(..., ge=-459.67, le=1e9, allow_inf_nan=False)
     steps: int = Field(default=10, ge=2, le=50)
-    fixed_value: float = Field(..., ge=-273.15, le=1e9, allow_inf_nan=False)
+    fixed_value: float = Field(..., ge=-459.67, le=1e9, allow_inf_nan=False)
     temperature_unit: str = Field(default="°C", min_length=1, max_length=16)
     pressure_unit: str = Field(default="bar(a)", min_length=1, max_length=16)
+
+    @model_validator(mode="after")
+    def _validate_sweep_bounds(self) -> "SweepRequest":
+        if abs(self.end - self.start) < 1e-12:
+            raise ValueError("Başlangıç ve bitiş değerleri farklı olmalıdır.")
+        return self
 
 
 STANDARD_CONDITIONS: dict[str, tuple[float, float, str]] = {

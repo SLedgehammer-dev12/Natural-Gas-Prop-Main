@@ -39,10 +39,13 @@ from natural_gas_main.models.calculation_result import (
 )
 from natural_gas_main.models.heating_value_db import get_reference_heating_values
 from natural_gas_main.models.z_factor import StandingKatzZFactor
+from natural_gas_main.models.cubic_bips import apply_cubic_bips
 from natural_gas_main.models.aga8_calculator import (
     AGA8_MAPPING,
     PYAGA8_AVAILABLE,
     calculate_aga8,
+    estimate_gas_viscosity_cp,
+    estimate_thermal_conductivity_w_mk,
     lee_gonzalez_eakin_viscosity_cp,
 )
 from natural_gas_main.models.iso6976 import (
@@ -99,10 +102,34 @@ class ThermoCalculator:
         self._phase_envelope_cache: Dict[Tuple[str, Tuple[float, ...], str, str], PhaseEnvelopeData] = {}
 
     def _air_density(self, pressure_pa: float, temperature_k: float) -> float:
-        """Calculate air density using CoolProp with ideal gas law fallback."""
+        """Calculate dry air density using ISO 6976:2016 near 1 atm or CoolProp."""
+        if not math.isfinite(temperature_k) or temperature_k <= 0:
+            raise ThermoCalculationError(
+                f"Hava yoğunluğu hesaplanamadı: geçersiz sıcaklık T={temperature_k}K"
+            )
+        if not math.isfinite(pressure_pa) or pressure_pa <= 0:
+            raise ThermoCalculationError(
+                f"Hava yoğunluğu hesaplanamadı: geçersiz basınç P={pressure_pa}Pa"
+            )
+
         key = (round(pressure_pa, 4), round(temperature_k, 4))
         if key in self._air_density_cache:
             return self._air_density_cache[key]
+
+        # Near atmospheric reference conditions (<= 200 kPa), align with ISO 6976:2016 dry air
+        # (M_air = 28.96546 g/mol) to avoid CoolProp Air 0.038% SG offset.
+        if pressure_pa <= 200_000.0 and 250.0 <= temperature_k <= 330.0:
+            from natural_gas_main.models.iso6976 import _M_AIR, _P0_PA, _R_GAS, _SQRT_B_AIR, _interp_sqrt_b
+
+            sqrt_b_air = _interp_sqrt_b(_SQRT_B_AIR, temperature_k)
+            z_air = max(0.5, 1.0 - (pressure_pa / _P0_PA) * (sqrt_b_air ** 2))
+            val_iso = (pressure_pa * (_M_AIR / 1000.0)) / (z_air * _R_GAS * temperature_k)
+            if math.isfinite(val_iso) and val_iso > 0:
+                if len(self._air_density_cache) >= 128:
+                    self._air_density_cache.pop(next(iter(self._air_density_cache)))
+                self._air_density_cache[key] = val_iso
+                return val_iso
+
         try:
             val = CP.PropsSI('D', 'T', temperature_k, 'P', pressure_pa, 'Air')
             if val is not None and math.isfinite(val) and val > 0:
@@ -116,14 +143,6 @@ class ThermoCalculator:
             )
         except Exception as e:
             self.logger.debug(f"CoolProp Air density failed ({e}); using ideal gas fallback.")
-        if not math.isfinite(temperature_k) or temperature_k <= 0:
-            raise ThermoCalculationError(
-                f"Hava yoğunluğu hesaplanamadı: geçersiz sıcaklık T={temperature_k}K"
-            )
-        if not math.isfinite(pressure_pa) or pressure_pa <= 0:
-            raise ThermoCalculationError(
-                f"Hava yoğunluğu hesaplanamadı: geçersiz basınç P={pressure_pa}Pa"
-            )
         return pressure_pa / (287.058 * temperature_k)
 
     def _get_molar_mass(self, component_name: str) -> float:
@@ -339,8 +358,8 @@ class ThermoCalculator:
 
     @staticmethod
     def _has_non_aga8_components(mixture: GasMixture) -> bool:
-        """Check if mixture contains components not supported by AGA8 standard."""
-        for gas in mixture.components:
+        """Check if mixture contains positive-fraction components outside AGA8."""
+        for gas in mixture.effective_components():
             coolprop_name = GasMixture._format_gas_name_for_coolprop(gas.name).lower()
             if coolprop_name not in AGA8_MAPPING:
                 return True
@@ -407,6 +426,70 @@ class ThermoCalculator:
 
         return backends
 
+    @staticmethod
+    def _check_aga8_pt_validity(
+        method: str,
+        temperature_k: float,
+        pressure_pa: float,
+    ) -> tuple[bool, Optional[str]]:
+        """Validate T/P against GERG-2008 and AGA8-Detail published envelopes."""
+        if method == "GERG-2008":
+            if not (90.0 <= temperature_k <= 450.0) or pressure_pa > 35e6:
+                return (
+                    False,
+                    f"GERG-2008 standart aralığı dışında (90–450 K, ≤35 MPa; "
+                    f"T={temperature_k:.1f} K, P={pressure_pa / 1e5:.1f} bar)",
+                )
+            return True, None
+        if not (130.0 <= temperature_k <= 475.0) or pressure_pa > 280e6:
+            return (
+                False,
+                f"AGA8-Detail geniş aralığı dışında (130–475 K, ≤280 MPa; "
+                f"T={temperature_k:.1f} K, P={pressure_pa / 1e5:.1f} bar)",
+            )
+        if not (265.0 <= temperature_k <= 335.0) or pressure_pa > 12e6:
+            return (
+                True,
+                "Normal AGA8-Detail boru hattı aralığı (265–335 K, ≤12 MPa) dışında; "
+                "genişletilmiş bölgede çalışılıyor.",
+            )
+        return True, None
+
+    @staticmethod
+    def _is_point_inside_envelope(
+        temperature_k: float,
+        pressure_pa: float,
+        envelope: Optional[PhaseEnvelopeData],
+    ) -> bool:
+        """Ray-casting check to test whether (T, P) lies inside a traced phase envelope."""
+        if envelope is None or len(envelope.temperature_k) < 4 or len(envelope.pressure_pa) < 4:
+            return False
+        t_arr = envelope.temperature_k
+        p_arr = envelope.pressure_pa
+        n = min(len(t_arr), len(p_arr))
+        if n < 4:
+            return False
+        if (
+            temperature_k < min(t_arr)
+            or temperature_k > max(t_arr)
+            or pressure_pa < min(p_arr)
+            or pressure_pa > max(p_arr)
+        ):
+            return False
+        inside = False
+        j = n - 1
+        for i in range(n):
+            ti, pi = t_arr[i], p_arr[i]
+            tj, pj = t_arr[j], p_arr[j]
+            if (pi > pressure_pa) != (pj > pressure_pa):
+                denom = pj - pi
+                if abs(denom) > 1e-12:
+                    x_intersect = (tj - ti) * (pressure_pa - pi) / denom + ti
+                    if temperature_k < x_intersect:
+                        inside = not inside
+            j = i
+        return inside
+
     def _calculate_z_factor_comparison(
         self,
         mixture: GasMixture,
@@ -414,6 +497,8 @@ class ThermoCalculator:
         pressure_pa: float,
         main_actual: Optional[ActualConditionResults] = None,
         main_backend: Optional[str] = None,
+        standard_T: float = config.T_STANDARD,
+        standard_P: float = config.P_STANDARD,
     ) -> List[ZFactorComparison]:
         """Return comprehensive Z-factor comparisons across all backends.
 
@@ -461,6 +546,13 @@ class ThermoCalculator:
             for method in ["neqsim-gerg2008", "neqsim-srk", "neqsim-pr", "neqsim-srk-cpa"]:
                 if self._is_neqsim_backend(main_backend or "") and method == main_backend:
                     if main_actual is not None:
+                        dh, ds = None, None
+                        try:
+                            std_res, _ = calculate_neqsim(mixture, standard_T, standard_P, method)
+                            dh = main_actual.enthalpy - std_res.enthalpy
+                            ds = main_actual.entropy - std_res.entropy
+                        except Exception:
+                            pass
                         comparisons.append(ZFactorComparison(
                             method=method,
                             z_factor=main_actual.compressibility_factor,
@@ -468,6 +560,9 @@ class ThermoCalculator:
                             molar_mass=main_actual.molar_mass,
                             enthalpy=main_actual.enthalpy,
                             entropy=main_actual.entropy,
+                            delta_enthalpy=dh,
+                            delta_entropy=ds,
+                            reference_datum="NeqSim standart durum referansı",
                             cp=main_actual.cp,
                             cv=main_actual.cv,
                             ppr=ppr, tpr=tpr, valid=True, warning=None
@@ -475,6 +570,13 @@ class ThermoCalculator:
                     continue
                 try:
                     res, _ = calculate_neqsim(mixture, temperature_k, pressure_pa, method)
+                    dh, ds = None, None
+                    try:
+                        std_res, _ = calculate_neqsim(mixture, standard_T, standard_P, method)
+                        dh = res.enthalpy - std_res.enthalpy
+                        ds = res.entropy - std_res.entropy
+                    except Exception:
+                        pass
                     comparisons.append(ZFactorComparison(
                         method=method,
                         z_factor=res.compressibility_factor,
@@ -482,6 +584,9 @@ class ThermoCalculator:
                         molar_mass=res.molar_mass,
                         enthalpy=res.enthalpy,
                         entropy=res.entropy,
+                        delta_enthalpy=dh,
+                        delta_entropy=ds,
+                        reference_datum="NeqSim standart durum referansı",
                         cp=res.cp,
                         cv=res.cv,
                         ppr=ppr, tpr=tpr, valid=True, warning=None
@@ -496,8 +601,17 @@ class ThermoCalculator:
         def _build_aga8(method: str) -> Optional[ZFactorComparison]:
             if self._has_non_aga8_components(mixture):
                 return None
+            valid_aga8, warn_aga8 = self._check_aga8_pt_validity(method, temperature_k, pressure_pa)
+            datum = "İdeal gaz @ 298.15 K (pyaga8)"
             if method == main_backend and main_actual is not None:
                 a = main_actual
+                dh, ds = None, None
+                try:
+                    std_res = calculate_aga8(mixture, standard_T, standard_P, method)
+                    dh = a.enthalpy - std_res.enthalpy
+                    ds = a.entropy - std_res.entropy
+                except Exception:
+                    pass
                 return ZFactorComparison(
                     method=method,
                     z_factor=a.compressibility_factor,
@@ -505,12 +619,22 @@ class ThermoCalculator:
                     molar_mass=a.molar_mass,
                     enthalpy=a.enthalpy,
                     entropy=a.entropy,
+                    delta_enthalpy=dh,
+                    delta_entropy=ds,
+                    reference_datum=datum,
                     cp=a.cp,
                     cv=a.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                    ppr=ppr, tpr=tpr, valid=valid_aga8, warning=warn_aga8
                 )
             try:
                 res = calculate_aga8(mixture, temperature_k, pressure_pa, method)
+                dh, ds = None, None
+                try:
+                    std_res = calculate_aga8(mixture, standard_T, standard_P, method)
+                    dh = res.enthalpy - std_res.enthalpy
+                    ds = res.entropy - std_res.entropy
+                except Exception:
+                    pass
                 return ZFactorComparison(
                     method=method,
                     z_factor=res.compressibility_factor,
@@ -518,9 +642,12 @@ class ThermoCalculator:
                     molar_mass=res.molar_mass,
                     enthalpy=res.enthalpy,
                     entropy=res.entropy,
+                    delta_enthalpy=dh,
+                    delta_entropy=ds,
+                    reference_datum=datum,
                     cp=res.cp,
                     cv=res.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                    ppr=ppr, tpr=tpr, valid=valid_aga8, warning=warn_aga8
                 )
             except Exception as e:
                 self.logger.debug(f"AGA8 {method} comparison unavailable: {e}")
@@ -529,9 +656,17 @@ class ThermoCalculator:
         def _build_coolprop(method: str) -> Optional[ZFactorComparison]:
             if method == "HEOS" and mixture.check_heos_compatibility():
                 return None
+            datum = f"CoolProp {method} akışkan referansı (NBP/IIR)"
             if method == main_backend and main_actual is not None:
                 # Reuse already-computed values instead of a second state
                 a = main_actual
+                dh, ds = None, None
+                try:
+                    std_state = self._create_state(mixture, standard_T, standard_P, method)
+                    dh = a.enthalpy - (std_state.hmass() / 1000.0)
+                    ds = a.entropy - (std_state.smass() / 1000.0)
+                except Exception:
+                    pass
                 return ZFactorComparison(
                     method=method,
                     z_factor=a.compressibility_factor,
@@ -539,13 +674,25 @@ class ThermoCalculator:
                     molar_mass=a.molar_mass,
                     enthalpy=a.enthalpy,
                     entropy=a.entropy,
+                    delta_enthalpy=dh,
+                    delta_entropy=ds,
+                    reference_datum=datum,
                     cp=a.cp,
                     cv=a.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                    ppr=ppr, tpr=tpr,
+                    valid=(a.phase_warning is None),
+                    warning=a.phase_warning,
                 )
             try:
                 state = self._create_state(mixture, temperature_k, pressure_pa, method)
-                res = self._calculate_actual_conditions(state)
+                res = self._calculate_actual_conditions(state, mixture=mixture)
+                dh, ds = None, None
+                try:
+                    std_state = self._create_state(mixture, standard_T, standard_P, method)
+                    dh = res.enthalpy - (std_state.hmass() / 1000.0)
+                    ds = res.entropy - (std_state.smass() / 1000.0)
+                except Exception:
+                    pass
                 return ZFactorComparison(
                     method=method,
                     z_factor=res.compressibility_factor,
@@ -553,9 +700,14 @@ class ThermoCalculator:
                     molar_mass=res.molar_mass,
                     enthalpy=res.enthalpy,
                     entropy=res.entropy,
+                    delta_enthalpy=dh,
+                    delta_entropy=ds,
+                    reference_datum=datum,
                     cp=res.cp,
                     cv=res.cv,
-                    ppr=ppr, tpr=tpr, valid=True, warning=None
+                    ppr=ppr, tpr=tpr,
+                    valid=(res.phase_warning is None),
+                    warning=res.phase_warning,
                 )
             except Exception as e:
                 self.logger.debug(f"{method} comparison skipped: {e}")
@@ -675,15 +827,50 @@ class ThermoCalculator:
 
             heating_results = None
             try:
-                hhv_mass, lhv_mass, missing = self._calculate_heating_values_reference(mixture)
-                heating_results = self._package_heating_values(
-                    hhv_mass,
-                    lhv_mass,
-                    rho_std,
-                    sg,
-                    "Referans veri tabanı",
-                    missing=missing,
-                )
+                if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
+                    iso_res = calculate_iso6976_full(
+                        mixture,
+                        GasMixture._format_gas_name_for_coolprop,
+                        T_combustion_k=standard_T,
+                        T_metering_k=standard_T,
+                        P_metering_pa=standard_P,
+                    )
+                    if iso_res is not None and iso_res["hhv_mass"] > 0:
+                        p_scf = 101559.77 if abs(standard_P - 101559.77) < 50.0 else 101325.0
+                        iso_scf = calculate_iso6976_full(
+                            mixture,
+                            GasMixture._format_gas_name_for_coolprop,
+                            T_combustion_k=288.7055556,
+                            T_metering_k=288.7055556,
+                            P_metering_pa=p_scf,
+                        )
+                        scf_btu = (
+                            iso_scf["hhv_vol"] * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
+                            if iso_scf is not None
+                            else None
+                        )
+                        heating_results = self._package_heating_values(
+                            iso_res["hhv_mass"],
+                            iso_res["lhv_mass"],
+                            iso_res["density_real"],
+                            iso_res["relative_density"],
+                            "ISO 6976:2016",
+                            T_ref=standard_T,
+                            P_ref=standard_P,
+                            hhv_btu_scf_override=scf_btu,
+                        )
+                if heating_results is None:
+                    hhv_mass, lhv_mass, missing = self._calculate_heating_values_reference(mixture)
+                    heating_results = self._package_heating_values(
+                        hhv_mass,
+                        lhv_mass,
+                        rho_std,
+                        sg,
+                        "Referans veri tabanı",
+                        missing=missing,
+                        T_ref=standard_T,
+                        P_ref=standard_P,
+                    )
             except Exception as e:
                 self.logger.info(f"Heating values unavailable in Z-only fallback: {e}")
 
@@ -805,6 +992,18 @@ class ThermoCalculator:
         except Exception as e:
             self.logger.debug(f"Phase envelope skipped: {e}")
 
+        if (
+            actual_results.phase_warning is None
+            and phase_envelope is not None
+            and self._is_point_inside_envelope(temperature_k, pressure_pa, phase_envelope)
+        ):
+            actual_results.phase_name = "twophase_warning"
+            actual_results.has_liquid_hc_phase = True
+            actual_results.phase_warning = (
+                f"Çalışma noktası faz zarfı ({phase_envelope.eos_used or backend}) içinde yer alıyor; "
+                f"tek-fazlı {backend} çözümü metastabil olabilir."
+            )
+
         return actual_results, standard_results, phase_envelope
 
     def _compute_coolprop(
@@ -813,11 +1012,22 @@ class ThermoCalculator:
     ):
         """Actual + standard + phase results using CoolProp HEOS/SRK/PR."""
         state = self._create_state(mixture, temperature_k, pressure_pa, backend)
-        actual_results = self._calculate_actual_conditions(state)
+        actual_results = self._calculate_actual_conditions(state, mixture=mixture)
         standard_results = self._calculate_standard_conditions(
             mixture, backend, standard_T, standard_P, standard_name
         )
         phase_envelope = self._calculate_phase_envelope(state, backend, mixture=mixture)
+        if (
+            actual_results.phase_warning is None
+            and phase_envelope is not None
+            and self._is_point_inside_envelope(temperature_k, pressure_pa, phase_envelope)
+        ):
+            actual_results.phase_name = "twophase_warning"
+            actual_results.has_liquid_hc_phase = True
+            actual_results.phase_warning = (
+                f"Çalışma noktası faz zarfı ({phase_envelope.eos_used or backend}) içinde yer alıyor; "
+                f"tek-fazlı {backend} çözümü metastabil olabilir."
+            )
         return actual_results, standard_results, phase_envelope
 
     def _compute_neqsim(
@@ -877,12 +1087,15 @@ class ThermoCalculator:
             mixture, rho_std, sg, backend, standard_T, standard_P
         )
         volume_results = None
-        if volume_m3 is not None and rho_std is not None:
-            cp_backend = backend
-            if cp_backend in ["GERG-2008", "AGA8-Detail"]:
-                cp_backend = "SRK" if mixture.check_heos_compatibility() else "HEOS"
+        if volume_m3 is not None and rho_std is not None and rho_std > 0:
             volume_results = self._calculate_volume_conversion(
-                volume_m3, actual_results.density, rho_std, mixture, cp_backend
+                volume_m3,
+                actual_results.density,
+                rho_std,
+                mixture,
+                backend,
+                standard_T=standard_T,
+                standard_P=standard_P,
             )
         hydrate_results = self._calculate_hydrate_formation(
             temperature_k, pressure_pa, sg, mixture, backend
@@ -899,6 +1112,7 @@ class ThermoCalculator:
         result.z_factor_comparison = self._calculate_z_factor_comparison(
             mixture, temperature_k, pressure_pa,
             main_actual=actual_results, main_backend=backend,
+            standard_T=standard_T, standard_P=standard_P,
         )
         return result
 
@@ -937,8 +1151,8 @@ class ThermoCalculator:
                 return None
 
             # Calculate temperatures in Fahrenheit
-            # 1. Hammerschmidt (1934) — SG-duyarsız; SG≠0.6 için ±3-5°F hata payı vardır
-            t_f_hammerschmidt = 8.9 * (p_psia ** 0.285) - 38.2
+            # 1. Hammerschmidt (1934): T(°F) = 8.9 * P(psia)^0.285
+            t_f_hammerschmidt = 8.9 * (p_psia ** 0.285)
 
             # 2. Motiee (1991)
             log_p = math.log10(p_psia)
@@ -1017,6 +1231,100 @@ class ThermoCalculator:
                 valid_temps = list(model_temps.values())
             t_k_average = sum(valid_temps) / len(valid_temps)
 
+            # Composition-aware warnings, Bukacek water dew point, and Hammerschmidt inhibitor depression
+            water_content_mg_sm3: Optional[float] = None
+            water_dew_point_k: Optional[float] = None
+            inhibitor_depression_k: Optional[float] = None
+
+            def _bukacek_mg_sm3(t_val_k: float, p_val_psia: float) -> float:
+                t_c = t_val_k - 273.15
+                if t_c >= 0.0:
+                    p_sat_pa = 611.21 * math.exp((18.678 - t_c / 234.5) * (t_c / (257.14 + t_c)))
+                else:
+                    p_sat_pa = 611.15 * math.exp((23.036 - t_c / 333.7) * (t_c / (279.82 + t_c)))
+                p_sat_psia = p_sat_pa / 6894.757293168
+                a_term = 47484.0 * p_sat_psia
+                t_rankine = t_val_k * 1.8
+                b_term = 10.0 ** (-3083.87 / t_rankine + 6.69449)
+                w_lb_mmscf = a_term / max(p_val_psia, 1e-6) + b_term
+                return w_lb_mmscf * 16.01846337
+
+            wc_sat = _bukacek_mg_sm3(temperature_k, p_psia)
+            if math.isfinite(wc_sat) and wc_sat >= 0:
+                water_content_mg_sm3 = wc_sat
+
+            if mixture is not None:
+                try:
+                    moles = mixture.to_molar_fractions()
+                    by_cp: Dict[str, float] = {}
+                    for raw_name, frac in moles.items():
+                        cp_n = mixture._format_gas_name_for_coolprop(raw_name).lower()
+                        by_cp[cp_n] = by_cp.get(cp_n, 0.0) + frac
+
+                    y_h2s = by_cp.get("hydrogensulfide", 0.0)
+                    y_co2 = by_cp.get("carbondioxide", 0.0)
+                    y_n2 = by_cp.get("nitrogen", 0.0)
+                    y_h2 = by_cp.get("hydrogen", 0.0)
+                    y_h2o = by_cp.get("water", 0.0)
+
+                    if y_h2s > 0.01:
+                        validity_warnings.append(
+                            f"Bileşim uyarısı: % {y_h2s * 100:.1f} H₂S içeriği nedeniyle "
+                            "ampirik hidrat sıcaklığı gerçek değerin 8–12 K altında kalabilir."
+                        )
+                    if y_co2 > 0.05:
+                        validity_warnings.append(
+                            f"Bileşim uyarısı: % {y_co2 * 100:.1f} CO₂ içeriği SG bazlı ampirik "
+                            "hidrat modellerinin hassasiyetini azaltır."
+                        )
+                    if y_n2 > 0.10 or y_h2 > 0.05:
+                        validity_warnings.append(
+                            "Bileşim uyarısı: Yüksek inert/H₂ (N₂ > %10 veya H₂ > %5) içeriğinde "
+                            "SG bazlı ampirik hidrat modelleri sıcaklığı yüksek tahmin edebilir."
+                        )
+
+                    if y_h2o > 0.0:
+                        # Actual water mass concentration at 15 °C, 1 atm (v_id = 0.0236445 Sm³/mol)
+                        w_act_mg_sm3 = y_h2o * (18.01528 / 0.0236445) * 1000.0
+                        lo_k, hi_k = 180.0, 480.0
+                        w_lo = _bukacek_mg_sm3(lo_k, p_psia)
+                        w_hi = _bukacek_mg_sm3(hi_k, p_psia)
+                        if w_act_mg_sm3 <= w_lo:
+                            water_dew_point_k = lo_k
+                        elif w_act_mg_sm3 >= w_hi:
+                            water_dew_point_k = hi_k
+                        else:
+                            for _ in range(50):
+                                mid_k = 0.5 * (lo_k + hi_k)
+                                if _bukacek_mg_sm3(mid_k, p_psia) < w_act_mg_sm3:
+                                    lo_k = mid_k
+                                else:
+                                    hi_k = mid_k
+                            water_dew_point_k = 0.5 * (lo_k + hi_k)
+
+                        # Hammerschmidt inhibitor depression (MeOH/MEG/TEG in aqueous phase)
+                        inh_specs = {
+                            "methanol": (2335.0, 32.042),
+                            "meg": (2700.0, 62.068),
+                            "teg": (5400.0, 150.174),
+                        }
+                        m_water = y_h2o * 18.01528
+                        m_inh_total = 0.0
+                        km_num = 0.0
+                        for inh_key, (k_h, mw_h) in inh_specs.items():
+                            y_inh = by_cp.get(inh_key, 0.0)
+                            if y_inh > 0:
+                                m_i = y_inh * mw_h
+                                m_inh_total += m_i
+                                km_num += m_i * (k_h / mw_h)
+                        if m_inh_total > 0 and (m_water + m_inh_total) > 0:
+                            w_pct = min(50.0, (m_inh_total / (m_water + m_inh_total)) * 100.0)
+                            km_eff = km_num / m_inh_total
+                            dt_f = km_eff * w_pct / max(100.0 - w_pct, 1e-6)
+                            inhibitor_depression_k = dt_f * 5.0 / 9.0
+                except Exception as e:
+                    self.logger.debug(f"Hydrate composition/water analysis skipped: {e}")
+
             # NeqSim CPA result shown separately (recommended)
             neqsim_result: Optional[float] = None
             neqsim_risk: Optional[bool] = None
@@ -1044,7 +1352,10 @@ class ThermoCalculator:
                 risk_motiee=risk_motiee,
                 risk_towler_mokhatab=risk_towler_mokhatab,
                 risk_average=risk_average,
-                model_validity_warnings=validity_warnings
+                model_validity_warnings=validity_warnings,
+                water_content_mg_sm3=water_content_mg_sm3,
+                water_dew_point_k=water_dew_point_k,
+                inhibitor_depression_k=inhibitor_depression_k,
             )
         except Exception as e:
             self.logger.error(f"Error calculating hydrate formation: {e}")
@@ -1077,7 +1388,15 @@ class ThermoCalculator:
             self.logger.debug(f"Creating state: {backend}, {mixture_string}")
             
             state = CP.AbstractState(backend, mixture_string)
-            
+
+            # Apply standard binary interaction parameters (k_ij) for cubic EOS
+            if backend in ("SRK", "PR"):
+                cp_names = [
+                    mixture._format_gas_name_for_coolprop(c.name)
+                    for c in mixture.effective_components()
+                ]
+                apply_cubic_bips(state, cp_names, backend)
+
             # Set fractions
             fractions = mixture.get_decimal_fractions()
             if mixture.fraction_type == 'molar':
@@ -1145,42 +1464,74 @@ class ThermoCalculator:
             finally:
                 pe_executor.shutdown(wait=False, cancel_futures=True)
 
-            # Extract the actual data arrays
-            T_array = list(pe_data.T)
-            P_array = list(pe_data.p)
-
-            if not T_array or not P_array:
+            # Extract finite, physical phase-envelope coordinates without artificial lobe splitting
+            raw_T = list(pe_data.T)
+            raw_P = list(pe_data.p)
+            valid_pairs = [
+                (t, p)
+                for t, p in zip(raw_T, raw_P)
+                if math.isfinite(t) and math.isfinite(p) and t > 0 and p > 0
+            ]
+            if not valid_pairs:
                 return None
 
-            # Detect multi-lobed envelopes by temperature discontinuity
-            lobes = []
-            current_lobe = [(T_array[0], P_array[0])]
-            for i in range(1, len(T_array)):
-                if abs(T_array[i] - T_array[i - 1]) > 10.0:
-                    lobes.append(current_lobe)
-                    current_lobe = []
-                current_lobe.append((T_array[i], P_array[i]))
-            if current_lobe:
-                lobes.append(current_lobe)
+            T_array = [t for t, _ in valid_pairs]
+            P_array = [p for _, p in valid_pairs]
 
-            primary_lobe = max(lobes, key=lambda l: max(p[0] for p in l) - min(p[0] for p in l))
-            T_primary, P_primary = zip(*primary_lobe)
+            i_tmax = getattr(pe_data, "iTsat_max", -1)
+            if (
+                isinstance(i_tmax, int)
+                and 0 <= i_tmax < len(raw_T)
+                and math.isfinite(raw_T[i_tmax])
+                and raw_T[i_tmax] > 0
+            ):
+                cricondentherm_t = raw_T[i_tmax]
+            else:
+                cricondentherm_t = max(T_array)
 
-            cricondentherm_t = max(T_primary)
+            i_pmax = getattr(pe_data, "ipsat_max", -1)
+            if (
+                isinstance(i_pmax, int)
+                and 0 <= i_pmax < len(raw_P)
+                and i_pmax < len(raw_T)
+                and math.isfinite(raw_P[i_pmax])
+                and math.isfinite(raw_T[i_pmax])
+                and raw_P[i_pmax] > 0
+                and raw_T[i_pmax] > 0
+            ):
+                cricondenbar_p = raw_P[i_pmax]
+                cricondenbar_t = raw_T[i_pmax]
+            else:
+                max_p_idx = P_array.index(max(P_array))
+                cricondenbar_p = P_array[max_p_idx]
+                cricondenbar_t = T_array[max_p_idx]
 
-            cricondenbar_p: Optional[float] = None
-            max_p_idx = P_primary.index(max(P_primary))
-            cricondenbar_t = T_primary[max_p_idx]
-            cricondenbar_p = P_primary[max_p_idx]
-
-            # Try to extract critical point from CoolProp state
+            # Extract positive-pressure critical point (avoid spurious multi-root exception)
             critical_t: Optional[float] = None
             critical_p: Optional[float] = None
             try:
-                critical_t = state.keyed_output(CP.iT_critical)
-                critical_p = state.keyed_output(CP.iP_critical)
+                pts = state.all_critical_points()
+                positive_pts = [
+                    pt for pt in pts
+                    if math.isfinite(pt.T) and math.isfinite(pt.p) and pt.T > 0 and pt.p > 0
+                ]
+                if positive_pts:
+                    stable_pts = [pt for pt in positive_pts if getattr(pt, "stable", False)]
+                    chosen = stable_pts[0] if stable_pts else positive_pts[0]
+                    critical_t = float(chosen.T)
+                    critical_p = float(chosen.p)
             except Exception as e:
-                self.logger.debug(f"Critical point extraction failed: {e}")
+                self.logger.debug(f"all_critical_points failed: {e}")
+
+            if critical_t is None or critical_p is None:
+                try:
+                    t_c = state.keyed_output(CP.iT_critical)
+                    p_c = state.keyed_output(CP.iP_critical)
+                    if math.isfinite(t_c) and math.isfinite(p_c) and t_c > 0 and p_c > 0:
+                        critical_t = t_c
+                        critical_p = p_c
+                except Exception as e:
+                    self.logger.debug(f"Critical point extraction failed: {e}")
 
             envelope_result = PhaseEnvelopeData(
                 temperature_k=T_array,
@@ -1190,6 +1541,7 @@ class ThermoCalculator:
                 cricondenbar_t=cricondenbar_t,
                 critical_t=critical_t,
                 critical_p=critical_p,
+                eos_used=backend,
             )
 
             if cache_key is not None:
@@ -1207,7 +1559,8 @@ class ThermoCalculator:
     
     def _calculate_actual_conditions(
         self,
-        state: 'CP.AbstractState'
+        state: 'CP.AbstractState',
+        mixture: Optional[GasMixture] = None,
     ) -> ActualConditionResults:
         """
         Calculate properties at actual operating conditions.
@@ -1218,6 +1571,38 @@ class ThermoCalculator:
         Returns:
             Actual condition results
         """
+        # Inspect CoolProp phase and vapor quality before reading derived properties
+        phase_name: Optional[str] = None
+        vapor_quality: Optional[float] = None
+        phase_warning: Optional[str] = None
+        has_liquid_hc: Optional[bool] = None
+        is_twophase = False
+        try:
+            phase_idx = state.phase()
+            phase_map = {
+                CP.iphase_liquid: "liquid",
+                CP.iphase_supercritical: "supercritical",
+                CP.iphase_supercritical_gas: "supercritical_gas",
+                CP.iphase_supercritical_liquid: "supercritical_liquid",
+                CP.iphase_critical_point: "critical_point",
+                CP.iphase_gas: "gas",
+                CP.iphase_twophase: "twophase",
+            }
+            phase_name = phase_map.get(phase_idx)
+            q_raw = state.Q()
+            if phase_idx == CP.iphase_twophase or (math.isfinite(q_raw) and 0.0 <= q_raw <= 1.0):
+                is_twophase = True
+                phase_name = "twophase"
+                vapor_quality = float(q_raw) if math.isfinite(q_raw) and 0.0 <= q_raw <= 1.0 else None
+                has_liquid_hc = True
+                q_txt = f" (Q={vapor_quality:.3f})" if vapor_quality is not None else ""
+                phase_warning = (
+                    f"İki fazlı bölge tespit edildi{q_txt}; tek-faz ısı kapasitesi, "
+                    "ses hızı ve izentropik üs değerleri güvenilir değildir."
+                )
+        except Exception as e:
+            self.logger.debug(f"Phase inspection unavailable: {e}")
+
         # Basic properties
         density = state.rhomass()
         molar_mass = state.molar_mass()
@@ -1229,22 +1614,33 @@ class ThermoCalculator:
         s = state.smass() / 1000.0  # kJ/(kg·K)
         cp = state.cpmass() / 1000.0  # kJ/(kg·K)
         cv = state.cvmass() / 1000.0  # kJ/(kg·K)
-        
-        # Isentropic exponent (real gas via CoolProp's built-in method)
-        k = None
-        try:
-            k = state.isentropic_exponent()
-        except Exception:
-            try:
-                k = cp / cv if cv > 1e-10 else None
-            except (ZeroDivisionError, ArithmeticError):
-                pass
-        
+
         speed_sound = None
-        try:
-            speed_sound = state.speed_sound()
-        except Exception as e:
-            self.logger.warning(f"Speed of sound calculation failed: {e}")
+        if not is_twophase:
+            try:
+                ss_val = state.speed_sound()
+                if ss_val is not None and math.isfinite(ss_val) and ss_val > 0:
+                    speed_sound = ss_val
+            except Exception as e:
+                self.logger.warning(f"Speed of sound calculation failed: {e}")
+
+        # Real-gas isentropic exponent: kappa = (rho / P) * a^2
+        # Only valid for physical single-phase states (cp > 0 and cv > 1e-10).
+        k = None
+        if (
+            not is_twophase
+            and math.isfinite(cp)
+            and math.isfinite(cv)
+            and cp > 0
+            and cv > 1e-10
+        ):
+            p_actual = state.p()
+            if speed_sound is not None and density > 0 and p_actual > 0:
+                k_real = (density / p_actual) * (speed_sound ** 2)
+                if math.isfinite(k_real) and k_real > 0:
+                    k = k_real
+            if k is None:
+                k = cp / cv
 
         # Transport properties (CoolProp supports these for many pure fluids & mixtures)
         viscosity = None
@@ -1253,8 +1649,8 @@ class ThermoCalculator:
         except Exception as e:
             self.logger.debug(f"CoolProp viscosity unavailable: {e}")
         if viscosity is None or not math.isfinite(viscosity):
-            viscosity = lee_gonzalez_eakin_viscosity_cp(
-                state.T(), density, molar_mass
+            viscosity = estimate_gas_viscosity_cp(
+                mixture, state.T(), state.p(), density, molar_mass
             )
 
         thermal_conductivity = None
@@ -1262,6 +1658,17 @@ class ThermoCalculator:
             thermal_conductivity = state.conductivity()  # W/m·K
         except Exception as e:
             self.logger.debug(f"CoolProp thermal conductivity unavailable: {e}")
+        if thermal_conductivity is None or not math.isfinite(thermal_conductivity):
+            thermal_conductivity = estimate_thermal_conductivity_w_mk(
+                mixture,
+                state.T(),
+                state.p(),
+                density,
+                molar_mass,
+                cp,
+                cv,
+                viscosity,
+            )
 
         joule_thomson = None
         try:
@@ -1299,6 +1706,10 @@ class ThermoCalculator:
             thermal_conductivity=thermal_conductivity,
             joule_thomson_coefficient=joule_thomson,
             surface_tension=surface_tension_val,
+            has_liquid_hc_phase=has_liquid_hc,
+            phase_name=phase_name,
+            vapor_quality=vapor_quality,
+            phase_warning=phase_warning,
         )
     
     def _calculate_standard_conditions(
@@ -1387,16 +1798,60 @@ class ThermoCalculator:
                         if iso_rho is not None and math.isfinite(iso_rho) and iso_rho > 0
                         else rho_std
                     )
+                    iso_sg = iso_data.get("relative_density")
+                    denom_sg = (
+                        iso_sg
+                        if iso_sg is not None and math.isfinite(iso_sg) and iso_sg > 0
+                        else sg
+                    )
                     hhv_mass = hhv_vol / denom_rho if denom_rho > 0 else 0.0
                     lhv_mass = lhv_vol / denom_rho if denom_rho > 0 else 0.0
                     if hhv_mass > 0 and lhv_mass > 0:
                         self.logger.info("Using NeqSim ISO 6976 heating values")
                         return self._package_heating_values(
-                            hhv_mass, lhv_mass, rho_std, sg, "NeqSim ISO 6976",
+                            hhv_mass, lhv_mass, denom_rho, denom_sg, "NeqSim ISO 6976",
                             T_ref=T_ref, P_ref=P_ref,
                         )
             except Exception as e:
                 self.logger.info(f"NeqSim ISO 6976 unavailable: {e}")
+
+        # Stage 1: ISO 6976:2016 real-gas calorific standard (highest accuracy & fastest)
+        try:
+            if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
+                iso_res = calculate_iso6976_full(
+                    mixture,
+                    GasMixture._format_gas_name_for_coolprop,
+                    T_combustion_k=T_ref,
+                    T_metering_k=T_ref,
+                    P_metering_pa=P_ref,
+                )
+                if iso_res is not None and iso_res["hhv_mass"] > 0:
+                    p_scf = 101559.77 if abs(P_ref - 101559.77) < 50.0 else 101325.0
+                    iso_scf = calculate_iso6976_full(
+                        mixture,
+                        GasMixture._format_gas_name_for_coolprop,
+                        T_combustion_k=288.7055556,
+                        T_metering_k=288.7055556,
+                        P_metering_pa=p_scf,
+                    )
+                    scf_btu = (
+                        iso_scf["hhv_vol"] * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
+                        if iso_scf is not None
+                        else None
+                    )
+                    self.logger.info("Using ISO 6976:2016 real-gas standard heating values")
+                    return self._package_heating_values(
+                        iso_res["hhv_mass"],
+                        iso_res["lhv_mass"],
+                        iso_res["density_real"],
+                        iso_res["relative_density"],
+                        "ISO 6976:2016",
+                        T_ref=T_ref,
+                        P_ref=P_ref,
+                        hhv_btu_scf_override=scf_btu,
+                    )
+        except Exception as e:
+            self.logger.info(f"ISO 6976 HHV/LHV unavailable: {e}")
 
         # CoolProp API requires CoolProp backends
         if backend in ["GERG-2008", "AGA8-Detail"]:
@@ -1404,7 +1859,7 @@ class ThermoCalculator:
         if self._is_neqsim_backend(backend):
             backend = "SRK" if mixture.check_heos_compatibility() else "HEOS"
 
-        # Try Stage 1: Built-in method (HEOS only)
+        # Try Stage 2: Built-in CoolProp method (HEOS only)
         if backend == "HEOS":
             try:
                 hhv_mass, lhv_mass = self._calculate_heating_values_builtin(
@@ -1426,7 +1881,7 @@ class ThermoCalculator:
             except Exception as e:
                 self.logger.info(f"CoolProp built-in HHV/LHV unavailable: {e}")
         
-        # Try Stage 2: Component-based CoolProp
+        # Try Stage 2.5: Component-based CoolProp
         try:
             hhv_mass, lhv_mass, missing = self._calculate_heating_values_component_based(
                 mixture,
@@ -1447,30 +1902,6 @@ class ThermoCalculator:
                 )
         except Exception as e:
             self.logger.info(f"CoolProp component HHV/LHV unavailable: {e}")
-
-        # Try Stage 2.5: ISO 6976:2016 real-gas calorific method
-        try:
-            if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
-                iso_res = calculate_iso6976_full(
-                    mixture,
-                    GasMixture._format_gas_name_for_coolprop,
-                    T_combustion_k=T_ref,
-                    T_metering_k=T_ref,
-                    P_metering_pa=P_ref,
-                )
-                if iso_res is not None and iso_res["hhv_mass"] > 0:
-                    self.logger.info("Using ISO 6976:2016 real-gas standard heating values")
-                    return self._package_heating_values(
-                        iso_res["hhv_mass"],
-                        iso_res["lhv_mass"],
-                        iso_res["density_real"],
-                        iso_res["relative_density"],
-                        "ISO 6976:2016",
-                        T_ref=T_ref,
-                        P_ref=P_ref,
-                    )
-        except Exception as e:
-            self.logger.info(f"ISO 6976 HHV/LHV unavailable: {e}")
 
         # Try Stage 3: Reference database
         try:
@@ -1694,6 +2125,9 @@ class ThermoCalculator:
         missing: Optional[List[str]] = None,
         T_ref: float = config.T_STANDARD,
         P_ref: float = config.P_STANDARD,
+        z_ref: Optional[float] = None,
+        z_scf: Optional[float] = None,
+        hhv_btu_scf_override: Optional[float] = None,
     ) -> HeatingValues:
         """Package heating values into result model.
 
@@ -1706,6 +2140,9 @@ class ThermoCalculator:
             missing: Names of components excluded for lack of data
             T_ref: Reference metering temperature (K) used for rho_std
             P_ref: Reference metering pressure (Pa) used for rho_std
+            z_ref: Optional gas compressibility at (T_ref, P_ref)
+            z_scf: Optional gas compressibility at 60 °F / P_scf
+            hhv_btu_scf_override: Exact Btu/SCF override when available
         """
         hhv_vol = hhv_mass * rho_std
         lhv_vol = lhv_mass * rho_std
@@ -1715,9 +2152,18 @@ class ThermoCalculator:
         else:
             wobbe = 0.0
 
-        # Btu/SCF is strictly defined at 60 °F (288.7055556 K) and 14.696 psia (101325 Pa).
-        scf_factor = (T_ref / 288.7055556) * (101325.0 / P_ref)
-        hhv_btu_scf = (hhv_vol * scf_factor) * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
+        # Btu/SCF is evaluated at 60 °F (288.7055556 K) and 14.696 psia (or 14.73 psia for AGA).
+        if hhv_btu_scf_override is not None and math.isfinite(hhv_btu_scf_override):
+            hhv_btu_scf = hhv_btu_scf_override
+        else:
+            p_scf = 101559.77 if abs(P_ref - 101559.77) < 50.0 else 101325.0
+            z_ratio = (
+                z_ref / z_scf
+                if z_ref is not None and z_scf is not None and z_ref > 0 and z_scf > 0
+                else 1.0
+            )
+            scf_factor = (T_ref / 288.7055556) * (p_scf / P_ref) * z_ratio
+            hhv_btu_scf = (hhv_vol * scf_factor) * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
         
         return HeatingValues(
             hhv_mass=hhv_mass,
@@ -1736,7 +2182,9 @@ class ThermoCalculator:
         rho_actual: float,
         rho_std: float,
         mixture: GasMixture,
-        backend: str
+        backend: str,
+        standard_T: Optional[float] = None,
+        standard_P: Optional[float] = None,
     ) -> VolumeConversion:
         """
         Calculate volume conversion from actual to standard and normal conditions.
@@ -1747,52 +2195,88 @@ class ThermoCalculator:
             rho_std: Standard density (kg/Sm³)
             mixture: Gas mixture definition
             backend: Backend to use for normal density calculation
+            standard_T: Standard temperature (K) used for SCM
+            standard_P: Standard pressure (Pa) used for SCM
             
         Returns:
             Volume conversion results
         """
         mass = rho_actual * volume_actual  # kg
         volume_std = mass / rho_std  # Sm³
-        
-        # Calculate Normal Volume (NCM) @ 0°C, 1 atm with backend fallback.
-        # NeqSim backends are not supported by CoolProp's _create_state, and
-        # HEOS may be incompatible with heavy components (often the reason a
-        # user picked NeqSim). Instead of forcing HEOS and reporting a bogus
-        # "condensation" error, walk the [selected, SRK, PR, HEOS] chain.
+
+        # When SCM reference equals Normal (0 °C, 101.325 kPa), SCM == NCM identically.
+        if (
+            standard_T is not None
+            and standard_P is not None
+            and abs(standard_T - config.T_NORMAL) < 1e-3
+            and abs(standard_P - config.P_NORMAL) < 1.0
+        ):
+            return VolumeConversion(
+                actual_volume=volume_actual,
+                mass=mass,
+                standard_volume=volume_std,
+                normal_volume=volume_std,
+                normal_volume_error=None,
+            )
+
         volume_norm = None
         error_msg = None
-        if self._is_neqsim_backend(backend):
-            first = "SRK" if mixture.check_heos_compatibility() else "HEOS"
-            norm_backends = [first, "SRK", "PR", "HEOS"]
-        else:
-            norm_backends = [backend, "SRK", "PR", "HEOS"]
 
-        norm_backends = list(dict.fromkeys(norm_backends))
-
-        last_err: Optional[Exception] = None
-        for norm_backend in norm_backends:
+        # Prefer the primary AGA8/GERG-2008 backend for Normal conditions when compatible
+        if (
+            backend in ("GERG-2008", "AGA8-Detail")
+            and PYAGA8_AVAILABLE
+            and not self._has_non_aga8_components(mixture)
+        ):
             try:
-                state_norm = self._create_state(
-                    mixture,
-                    config.T_NORMAL,
-                    config.P_NORMAL,
-                    norm_backend,
-                )
-                rho_norm = state_norm.rhomass()
-                norm_val = mass / rho_norm
-                if norm_val is not None and math.isfinite(norm_val) and norm_val > 0:
-                    volume_norm = norm_val
-                    break
+                norm_res = calculate_aga8(mixture, config.T_NORMAL, config.P_NORMAL, backend)
+                if norm_res.density > 0 and math.isfinite(norm_res.density):
+                    volume_norm = mass / norm_res.density
             except Exception as e:
-                last_err = e
-                self.logger.debug(f"NCM backend {norm_backend} failed: {e}")
-        else:
-            self.logger.warning(f"Failed to calculate NCM volume: {last_err}")
-            error_msg = (
-                "Normal hacim (NCM) hesaplanamadı: seçilen ve yedek "
-                "backend'ler başarısız oldu (0°C'de olası yoğuşma veya "
-                "bileşen uyumsuzluğu)."
-            )
+                self.logger.debug(f"AGA8 NCM {backend} failed, falling back to CoolProp: {e}")
+
+        if volume_norm is None:
+            if self._is_neqsim_backend(backend) or backend in ("GERG-2008", "AGA8-Detail"):
+                first = "SRK" if mixture.check_heos_compatibility() else "HEOS"
+                norm_backends = [first, "SRK", "PR", "HEOS"]
+            else:
+                norm_backends = [backend, "SRK", "PR", "HEOS"]
+
+            norm_backends = list(dict.fromkeys(norm_backends))
+
+            last_err: Optional[Exception] = None
+            for norm_backend in norm_backends:
+                try:
+                    state_norm = self._create_state(
+                        mixture,
+                        config.T_NORMAL,
+                        config.P_NORMAL,
+                        norm_backend,
+                    )
+                    rho_norm = state_norm.rhomass()
+                    norm_val = mass / rho_norm
+                    if norm_val is not None and math.isfinite(norm_val) and norm_val > 0:
+                        volume_norm = norm_val
+                        try:
+                            if state_norm.phase() == CP.iphase_twophase:
+                                q_norm = state_norm.Q()
+                                error_msg = (
+                                    f"Uyarı: Normal şartlarda (0°C, 1 atm) kısmi yoğuşma "
+                                    f"(Q={q_norm:.3f}); NCM tek-faz gaz varsayımından sapabilir."
+                                )
+                        except Exception:
+                            pass
+                        break
+                except Exception as e:
+                    last_err = e
+                    self.logger.debug(f"NCM backend {norm_backend} failed: {e}")
+            else:
+                self.logger.warning(f"Failed to calculate NCM volume: {last_err}")
+                error_msg = (
+                    "Normal hacim (NCM) hesaplanamadı: seçilen ve yedek "
+                    "backend'ler başarısız oldu (0°C'de olası yoğuşma veya "
+                    "bileşen uyumsuzluğu)."
+                )
         
         return VolumeConversion(
             actual_volume=volume_actual,

@@ -171,7 +171,35 @@ function ResultsPanelInner({
 
     let phaseLabel = "Tek Faz Gaz";
     let phaseTone: "ok" | "warn" = "ok";
-    if (
+    const isPointInEnvelope = (): boolean => {
+      if (tOp === null || pOp === null || !env || env.temperature_k.length < 4 || env.pressure_pa.length < 4) {
+        return false;
+      }
+      const n = Math.min(env.temperature_k.length, env.pressure_pa.length);
+      let inside = false;
+      for (let i = 0, j = n - 1; i < n; j = i++) {
+        const ti = env.temperature_k[i];
+        const pi = env.pressure_pa[i];
+        const tj = env.temperature_k[j];
+        const pj = env.pressure_pa[j];
+        if ((pi > pOp) !== (pj > pOp)) {
+          const denom = pj - pi;
+          if (Math.abs(denom) > 1e-12 && tOp < ((tj - ti) * (pOp - pi)) / denom + ti) {
+            inside = !inside;
+          }
+        }
+      }
+      return inside;
+    };
+
+    if (result.actual.phase_name === "twophase" || Boolean(result.actual.phase_warning)) {
+      const q = result.actual.vapor_quality;
+      phaseLabel =
+        q !== null && q !== undefined && Number.isFinite(q)
+          ? `İki Fazlı Bölge (Q=${q.toFixed(2)})`
+          : "İki Faz Riski";
+      phaseTone = "warn";
+    } else if (
       tOp !== null &&
       pOp !== null &&
       env?.critical_t !== null &&
@@ -182,16 +210,7 @@ function ResultsPanelInner({
       tOp > env.critical_t
     ) {
       phaseLabel = "Yoğun Faz / Süperkritik";
-    } else if (
-      tOp !== null &&
-      pOp !== null &&
-      env?.cricondentherm_t !== null &&
-      env?.cricondentherm_t !== undefined &&
-      env?.cricondenbar_p !== null &&
-      env?.cricondenbar_p !== undefined &&
-      tOp <= env.cricondentherm_t &&
-      pOp <= env.cricondenbar_p
-    ) {
+    } else if (isPointInEnvelope()) {
       phaseLabel = "Çiy Noktası / İki Faz Riski";
       phaseTone = "warn";
     }
@@ -756,6 +775,7 @@ function ResultsPanelInner({
               items={result.z_factor_comparison}
               primaryZ={result.actual.compressibility_factor}
               primaryBackend={backend_used}
+              unitSystem={lastRequest.unit_system}
             />
           </Suspense>
         </div>
