@@ -75,7 +75,8 @@ try:
         os.environ.setdefault("JAVA_HOME", java_home)
         os.environ.setdefault("PATH", os.environ.get("PATH", "") + os.pathsep + os.path.join(java_home, "bin"))
 
-    from neqsim import jneqsim as _jneqsim
+    from neqsim import jneqsim
+    _jneqsim = jneqsim
 
     if getattr(_sys, 'frozen', False):
         _meipass = getattr(_sys, "_MEIPASS", None)

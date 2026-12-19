@@ -39,8 +39,17 @@ from natural_gas_main.models.calculation_result import (
 )
 from natural_gas_main.models.heating_value_db import get_reference_heating_values
 from natural_gas_main.models.z_factor import StandingKatzZFactor
-from natural_gas_main.models.aga8_calculator import calculate_aga8, PYAGA8_AVAILABLE, AGA8_MAPPING
-from natural_gas_main.models.iso6976 import calculate_iso6976_heating_values, is_iso6976_compatible
+from natural_gas_main.models.aga8_calculator import (
+    AGA8_MAPPING,
+    PYAGA8_AVAILABLE,
+    calculate_aga8,
+    lee_gonzalez_eakin_viscosity_cp,
+)
+from natural_gas_main.models.iso6976 import (
+    calculate_iso6976_full,
+    calculate_iso6976_heating_values,
+    is_iso6976_compatible,
+)
 from natural_gas_main.models.neqsim_calculator import (
     calculate_neqsim,
     NEQSIM_AVAILABLE,
@@ -987,6 +996,8 @@ class ThermoCalculator:
                     reasons.append(
                         f"SG={specific_gravity:.3f} ({sg_min}-{sg_max} aralığı dışında)"
                     )
+                if p_psia < 14.7:
+                    reasons.append(f"P={p_psia:.1f} psia (< 14.7 psia)")
                 if p_psia > p_max_psia:
                     reasons.append(f"P={p_psia:.0f} psia (> {p_max_psia:.0f} psia)")
                 if reasons:
@@ -1241,6 +1252,10 @@ class ThermoCalculator:
             viscosity = state.viscosity() / 0.001  # Pa·s → cP
         except Exception as e:
             self.logger.debug(f"CoolProp viscosity unavailable: {e}")
+        if viscosity is None or not math.isfinite(viscosity):
+            viscosity = lee_gonzalez_eakin_viscosity_cp(
+                state.T(), density, molar_mass
+            )
 
         thermal_conductivity = None
         try:
@@ -1253,6 +1268,13 @@ class ThermoCalculator:
             joule_thomson = state.joule_thomson_coefficient()  # K/Pa
         except Exception as e:
             self.logger.debug(f"CoolProp Joule-Thomson coefficient unavailable: {e}")
+        if joule_thomson is None or not math.isfinite(joule_thomson):
+            try:
+                jt_deriv = state.first_partial_deriv(CP.iT, CP.iP, CP.iHmass)
+                if math.isfinite(jt_deriv):
+                    joule_thomson = jt_deriv
+            except Exception as e:
+                self.logger.debug(f"CoolProp JT derivative unavailable: {e}")
 
         surface_tension_val = None
         try:
@@ -1370,7 +1392,8 @@ class ThermoCalculator:
                     if hhv_mass > 0 and lhv_mass > 0:
                         self.logger.info("Using NeqSim ISO 6976 heating values")
                         return self._package_heating_values(
-                            hhv_mass, lhv_mass, rho_std, sg, "NeqSim ISO 6976"
+                            hhv_mass, lhv_mass, rho_std, sg, "NeqSim ISO 6976",
+                            T_ref=T_ref, P_ref=P_ref,
                         )
             except Exception as e:
                 self.logger.info(f"NeqSim ISO 6976 unavailable: {e}")
@@ -1396,7 +1419,9 @@ class ThermoCalculator:
                         lhv_mass,
                         rho_std,
                         sg,
-                        "CoolProp yerleşik"
+                        "CoolProp yerleşik",
+                        T_ref=T_ref,
+                        P_ref=P_ref,
                     )
             except Exception as e:
                 self.logger.info(f"CoolProp built-in HHV/LHV unavailable: {e}")
@@ -1416,27 +1441,33 @@ class ThermoCalculator:
                     rho_std,
                     sg,
                     "Bileşen bazlı (CoolProp)",
-                    missing=missing
+                    missing=missing,
+                    T_ref=T_ref,
+                    P_ref=P_ref,
                 )
         except Exception as e:
             self.logger.info(f"CoolProp component HHV/LHV unavailable: {e}")
 
-        # Try Stage 2.5: ISO 6976:2016 stoichiometric method
+        # Try Stage 2.5: ISO 6976:2016 real-gas calorific method
         try:
             if is_iso6976_compatible(mixture, GasMixture._format_gas_name_for_coolprop):
-                iso_hhv, iso_lhv = calculate_iso6976_heating_values(
+                iso_res = calculate_iso6976_full(
                     mixture,
                     GasMixture._format_gas_name_for_coolprop,
-                    T_ref
+                    T_combustion_k=T_ref,
+                    T_metering_k=T_ref,
+                    P_metering_pa=P_ref,
                 )
-                if iso_hhv is not None and iso_lhv is not None and iso_hhv > 0:
-                    self.logger.info("Using ISO 6976:2016 standard heating values")
+                if iso_res is not None and iso_res["hhv_mass"] > 0:
+                    self.logger.info("Using ISO 6976:2016 real-gas standard heating values")
                     return self._package_heating_values(
-                        iso_hhv,
-                        iso_lhv,
-                        rho_std,
-                        sg,
-                        "ISO 6976:2016"
+                        iso_res["hhv_mass"],
+                        iso_res["lhv_mass"],
+                        iso_res["density_real"],
+                        iso_res["relative_density"],
+                        "ISO 6976:2016",
+                        T_ref=T_ref,
+                        P_ref=P_ref,
                     )
         except Exception as e:
             self.logger.info(f"ISO 6976 HHV/LHV unavailable: {e}")
@@ -1463,7 +1494,9 @@ class ThermoCalculator:
                     rho_std,
                     sg,
                     "Referans veri tabanı",
-                    missing=missing
+                    missing=missing,
+                    T_ref=T_ref,
+                    P_ref=P_ref,
                 )
         except Exception as e:
             self.logger.warning(f"Reference database HHV/LHV failed: {e}")
@@ -1658,7 +1691,9 @@ class ThermoCalculator:
         rho_std: float,
         sg: Optional[float],
         method: str,
-        missing: Optional[List[str]] = None
+        missing: Optional[List[str]] = None,
+        T_ref: float = config.T_STANDARD,
+        P_ref: float = config.P_STANDARD,
     ) -> HeatingValues:
         """Package heating values into result model.
 
@@ -1669,6 +1704,8 @@ class ThermoCalculator:
             sg: Specific gravity (may be None)
             method: Calculation method description
             missing: Names of components excluded for lack of data
+            T_ref: Reference metering temperature (K) used for rho_std
+            P_ref: Reference metering pressure (Pa) used for rho_std
         """
         hhv_vol = hhv_mass * rho_std
         lhv_vol = lhv_mass * rho_std
@@ -1678,7 +1715,9 @@ class ThermoCalculator:
         else:
             wobbe = 0.0
 
-        hhv_btu_scf = hhv_vol * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
+        # Btu/SCF is strictly defined at 60 °F (288.7055556 K) and 14.696 psia (101325 Pa).
+        scf_factor = (T_ref / 288.7055556) * (101325.0 / P_ref)
+        hhv_btu_scf = (hhv_vol * scf_factor) * config.MMBTU_PER_MJ / config.M3_TO_SCF * 1e6
         
         return HeatingValues(
             hhv_mass=hhv_mass,

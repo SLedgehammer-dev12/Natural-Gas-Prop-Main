@@ -182,6 +182,40 @@ ISO6976_DATA = {
     },
 }
 
+# ISO 6976:2016 auxiliary data: molar mass (g/mol) and summation factors sqrt(b_i)
+# at 0 °C (273.15 K), 15 °C (288.15 K), and 20 °C (293.15 K) per ISO 6976:2016 Table 1 & 2.
+_R_GAS = 8.314462618  # J/(mol·K)
+_P0_PA = 101325.0
+_M_AIR = 28.96546  # g/mol (ISO 6976:2016 dry air)
+_SQRT_B_AIR = (0.0245, 0.020, 0.017)
+
+ISO6976_EXTENDED: dict[str, dict[str, object]] = {
+    "Methane": {"molar_mass": 16.04246, "sqrt_b": (0.049, 0.0445, 0.043)},
+    "Ethane": {"molar_mass": 30.06904, "sqrt_b": (0.100, 0.092, 0.089)},
+    "Propane": {"molar_mass": 44.09562, "sqrt_b": (0.145, 0.133, 0.129)},
+    "n-Propane": {"molar_mass": 44.09562, "sqrt_b": (0.145, 0.133, 0.129)},
+    "n-Butane": {"molar_mass": 58.12220, "sqrt_b": (0.207, 0.187, 0.181)},
+    "IsoButane": {"molar_mass": 58.12220, "sqrt_b": (0.195, 0.179, 0.174)},
+    "n-Pentane": {"molar_mass": 72.14878, "sqrt_b": (0.286, 0.251, 0.241)},
+    "Isopentane": {"molar_mass": 72.14878, "sqrt_b": (0.258, 0.228, 0.220)},
+    "Neopentane": {"molar_mass": 72.14878, "sqrt_b": (0.219, 0.198, 0.192)},
+    "n-Hexane": {"molar_mass": 86.17536, "sqrt_b": (0.376, 0.330, 0.317)},
+    "n-Heptane": {"molar_mass": 100.20194, "sqrt_b": (0.491, 0.431, 0.415)},
+    "n-Octane": {"molar_mass": 114.22852, "sqrt_b": (0.629, 0.556, 0.535)},
+    "n-Nonane": {"molar_mass": 128.25510, "sqrt_b": (0.785, 0.695, 0.669)},
+    "n-Decane": {"molar_mass": 142.28168, "sqrt_b": (0.960, 0.850, 0.818)},
+    "Nitrogen": {"molar_mass": 28.01340, "sqrt_b": (0.022, 0.017, 0.014)},
+    "CarbonDioxide": {"molar_mass": 44.00950, "sqrt_b": (0.082, 0.075, 0.072)},
+    "Hydrogen": {"molar_mass": 2.01588, "sqrt_b": (0.0, 0.0, 0.0)},
+    "CarbonMonoxide": {"molar_mass": 28.01010, "sqrt_b": (0.026, 0.022, 0.020)},
+    "HydrogenSulfide": {"molar_mass": 34.08088, "sqrt_b": (0.105, 0.099, 0.097)},
+    "Oxygen": {"molar_mass": 31.99880, "sqrt_b": (0.032, 0.027, 0.025)},
+    "Argon": {"molar_mass": 39.94800, "sqrt_b": (0.032, 0.028, 0.026)},
+    "Helium": {"molar_mass": 4.002602, "sqrt_b": (0.0, 0.0, 0.0)},
+    "Water": {"molar_mass": 18.01528, "sqrt_b": (0.254, 0.233, 0.226)},
+    "Air": {"molar_mass": _M_AIR, "sqrt_b": _SQRT_B_AIR},
+}
+
 _COOLPROP_TO_ISO = {
     "methane": "Methane",
     "ethane": "Ethane",
@@ -298,6 +332,107 @@ def _get_mass_weights(mixture, format_name_func) -> dict | None:
     if total <= 0:
         return None
     return {k: v / total for k, v in weighted.items()}
+
+
+def _interp_sqrt_b(triple: tuple[float, float, float], temp_k: float) -> float:
+    """Interpolate summation factor sqrt(b_i) across 0 °C, 15 °C, and 20 °C."""
+    b0, b15, b20 = triple
+    if temp_k <= 273.15:
+        return b0
+    if temp_k <= 288.15:
+        return b0 + (b15 - b0) * ((temp_k - 273.15) / 15.0)
+    if temp_k <= 293.15:
+        return b15 + (b20 - b15) * ((temp_k - 288.15) / 5.0)
+    slope = (b20 - b15) / 5.0
+    return max(0.0, b20 + slope * min(temp_k - 293.15, 10.0))
+
+
+def calculate_iso6976_full(
+    mixture,
+    format_name_func=None,
+    T_combustion_k: float = 288.15,
+    T_metering_k: float = 288.15,
+    P_metering_pa: float = 101325.0,
+) -> dict[str, float] | None:
+    """Calculate full ISO 6976:2016 real-gas calorific properties.
+
+    Computes molar-to-mass/mass-to-molar conversion via ISO 6976 molar masses,
+    summation-factor compressibility Z(T2, P2), real volumetric HHV/LHV (MJ/m³),
+    relative density G, and Wobbe index (MJ/m³).
+    """
+    if format_name_func is None:
+        try:
+            from natural_gas_main.models.gas_data import GasMixture
+
+            format_name_func = GasMixture._format_gas_name_for_coolprop
+        except Exception:
+            format_name_func = lambda x: x
+
+    resolved_items: list[tuple[str, float, float]] = []
+    for component in mixture.components:
+        cp_name = format_name_func(component.name).lower()
+        iso_name = _COOLPROP_TO_ISO.get(cp_name)
+        if iso_name is None or iso_name not in ISO6976_DATA or iso_name not in ISO6976_EXTENDED:
+            return None
+        frac = component.to_decimal()
+        if frac > 0:
+            mw = float(ISO6976_EXTENDED[iso_name]["molar_mass"])  # type: ignore[arg-type]
+            resolved_items.append((iso_name, frac, mw))
+
+    if not resolved_items:
+        return None
+
+    if mixture.fraction_type == "mass":
+        moles_raw = [(iso_name, frac / mw, mw) for iso_name, frac, mw in resolved_items]
+        total_moles = sum(m for _, m, _ in moles_raw)
+        if total_moles <= 0:
+            return None
+        mole_items = [(iso_name, m / total_moles, mw) for iso_name, m, mw in moles_raw]
+    else:
+        total_x = sum(frac for _, frac, _ in resolved_items)
+        if total_x <= 0:
+            return None
+        mole_items = [(iso_name, frac / total_x, mw) for iso_name, frac, mw in resolved_items]
+
+    m_mix = sum(x * mw for _, x, mw in mole_items)
+    if m_mix <= 0:
+        return None
+
+    hhv_mass = 0.0
+    lhv_mass = 0.0
+    sqrt_b_mix = 0.0
+    for iso_name, x, mw in mole_items:
+        w = (x * mw) / m_mix
+        data = ISO6976_DATA[iso_name]
+        hhv_mass += w * data["hhv_mass"]
+        lhv_mass += w * data["lhv_mass"]
+        sqrt_b_tuple = ISO6976_EXTENDED[iso_name]["sqrt_b"]  # type: ignore[assignment]
+        sqrt_b_mix += x * _interp_sqrt_b(sqrt_b_tuple, T_metering_k)  # type: ignore[arg-type]
+
+    z_metering = max(0.5, 1.0 - (P_metering_pa / _P0_PA) * (sqrt_b_mix ** 2))
+    z_air = max(0.5, 1.0 - (P_metering_pa / _P0_PA) * (_interp_sqrt_b(_SQRT_B_AIR, T_metering_k) ** 2))
+
+    # Ideal molar volume (m³/mol) and real gas density (kg/m³) at (T_metering, P_metering)
+    v_ideal_m3_mol = (_R_GAS * T_metering_k) / P_metering_pa
+    density_real = (m_mix / 1000.0) / (z_metering * v_ideal_m3_mol)
+    relative_density = (m_mix / _M_AIR) * (z_air / z_metering)
+
+    # ISO 6976:2016: real volumetric calorific value = mass CV * real density
+    hhv_vol = hhv_mass * density_real
+    lhv_vol = lhv_mass * density_real
+    wobbe_index = hhv_vol / (relative_density ** 0.5) if relative_density > 0 else 0.0
+
+    _ = T_combustion_k  # mass-basis values follow ISO 6976 §8.3; metering volume drives volumetric CV
+    return {
+        "hhv_mass": hhv_mass,
+        "lhv_mass": lhv_mass,
+        "hhv_vol": hhv_vol,
+        "lhv_vol": lhv_vol,
+        "wobbe_index": wobbe_index,
+        "relative_density": relative_density,
+        "density_real": density_real,
+        "z_metering": z_metering,
+    }
 
 
 def is_iso6976_compatible(mixture, format_name_func=None) -> bool:

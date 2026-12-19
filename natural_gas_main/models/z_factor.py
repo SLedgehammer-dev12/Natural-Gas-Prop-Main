@@ -48,7 +48,7 @@ class StandingKatzZFactor:
     TPR_MAX = 3.0
     Z_MIN = 0.25194
     Z_MAX = 2.66
-    DAK_TOLERANCE = 1e-4
+    DAK_TOLERANCE = 1e-7
     DAK_MAX_ITERATIONS = 50
     DAK_RELAXATION = 0.5
 
@@ -136,7 +136,7 @@ class StandingKatzZFactor:
         y_co2 = std_fractions.get("CarbonDioxide", 0.0)
         total_acid = y_h2s + y_co2
 
-        if total_acid > 0.01:
+        if total_acid > 1e-6:
             tpc, ppc = self._wichert_aziz(tpc, ppc, y_h2s, y_co2, total_acid)
 
         return PseudoCriticalProperties(tpc, ppc, molar_mass)

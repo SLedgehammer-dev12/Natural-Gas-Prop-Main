@@ -9,9 +9,10 @@ and reduce file size.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import threading
-from typing import Any, Dict
+from typing import Any, Dict, Optional
 
 from natural_gas_main.models.calculation_result import ActualConditionResults
 from natural_gas_main.core.exceptions import BackendNotAvailableError
@@ -55,6 +56,46 @@ AGA8_MAPPING: Dict[str, str] = {
 # lock, two concurrent AGA8 calculations (e.g. the parallel Z-factor
 # comparison) would corrupt each other's file descriptors.
 _AGA8_CALC_LOCK = threading.Lock()
+
+
+def lee_gonzalez_eakin_viscosity_cp(
+    temperature_k: float,
+    density_kg_m3: float,
+    molar_mass_kg_mol: float,
+) -> Optional[float]:
+    """Calculate natural gas viscosity in cP using Lee-Gonzalez-Eakin (1966)."""
+    if (
+        not math.isfinite(temperature_k)
+        or not math.isfinite(density_kg_m3)
+        or not math.isfinite(molar_mass_kg_mol)
+        or temperature_k <= 0
+        or density_kg_m3 <= 0
+        or molar_mass_kg_mol <= 0
+    ):
+        return None
+    t_r = temperature_k * 1.8
+    mw = molar_mass_kg_mol * 1000.0
+    rho_g_cm3 = density_kg_m3 / 1000.0
+    k = ((9.379 + 0.01607 * mw) * (t_r ** 1.5)) / (209.2 + 19.26 * mw + t_r)
+    x = 3.448 + (986.4 / t_r) + 0.01009 * mw
+    y = 2.447 - 0.2224 * x
+    mu = 1e-4 * k * math.exp(x * (rho_g_cm3 ** y))
+    return mu if math.isfinite(mu) and mu > 0 else None
+
+
+def _run_aga8_engine(engine: Any, method: str, temperature_k: float, pressure_pa: float) -> None:
+    """Execute pyaga8 density and property calculations."""
+    try:
+        if method == "GERG-2008":
+            engine.calc_density(0)
+        else:
+            engine.calc_density()
+        engine.calc_properties()
+    except Exception as e:
+        raise ValueError(
+            f"AGA8 {method} density calculation failed at "
+            f"T={temperature_k} K, P={pressure_pa} Pa: {e}"
+        ) from e
 
 
 def calculate_aga8(
@@ -139,45 +180,51 @@ def calculate_aga8(
     engine.temperature = temperature_k
     engine.pressure = pressure_pa / 1000.0
 
-    # Redirect fd 2 to suppress Rust panic messages from pyaga8.
-    # os.dup2 is process-wide, so the whole block is guarded by a lock to keep
-    # other threads' error streams intact. Guard os.dup(2) for --noconsole GUI builds.
-    with _AGA8_CALC_LOCK:
-        old_fd = None
-        try:
-            old_fd = os.dup(2)
-            devnull_fd = os.open(os.devnull, os.O_WRONLY)
+    if os.environ.get("NGPROP_WEB_MODE") == "1":
+        _run_aga8_engine(engine, method, temperature_k, pressure_pa)
+    else:
+        # Redirect fd 2 to suppress Rust panic messages from pyaga8.
+        # os.dup2 is process-wide, so the whole block is guarded by a lock to keep
+        # other threads' error streams intact. Guard os.dup(2) for --noconsole GUI builds.
+        with _AGA8_CALC_LOCK:
+            old_fd = None
             try:
-                os.dup2(devnull_fd, 2)
-            finally:
-                os.close(devnull_fd)
-        except OSError:
-            if old_fd is not None:
-                os.close(old_fd)
-                old_fd = None
-        try:
-            if method == "GERG-2008":
-                engine.calc_density(0)
-            else:
-                engine.calc_density()
-            engine.calc_properties()
-        except Exception as e:
-            raise ValueError(
-                f"AGA8 {method} density calculation failed at "
-                f"T={temperature_k} K, P={pressure_pa} Pa: {e}"
-            ) from e
-        finally:
-            if old_fd is not None:
+                old_fd = os.dup(2)
+                devnull_fd = os.open(os.devnull, os.O_WRONLY)
                 try:
-                    os.dup2(old_fd, 2)
+                    os.dup2(devnull_fd, 2)
                 finally:
+                    os.close(devnull_fd)
+            except OSError:
+                if old_fd is not None:
                     os.close(old_fd)
+                    old_fd = None
+            try:
+                _run_aga8_engine(engine, method, temperature_k, pressure_pa)
+            finally:
+                if old_fd is not None:
+                    try:
+                        os.dup2(old_fd, 2)
+                    finally:
+                        os.close(old_fd)
+
+    density_kg_m3 = engine.d * engine.mm
+    molar_mass_kg_mol = engine.mm / 1000.0
+    raw_jt = getattr(engine, "jt", None)
+    jt_k_per_pa = (
+        raw_jt / 1000.0
+        if isinstance(raw_jt, (int, float)) and math.isfinite(raw_jt)
+        else None
+    )
+    viscosity_cp = lee_gonzalez_eakin_viscosity_cp(
+        temperature_k, density_kg_m3, molar_mass_kg_mol
+    )
 
     return ActualConditionResults(
         temperature=temperature_k,
         pressure=pressure_pa,
-        density=engine.d * engine.mm,
-        molar_mass=engine.mm / 1000.0,
+        density=density_kg_m3,
+        molar_mass=molar_mass_kg_mol,
         compressibility_factor=engine.z,
         internal_energy=engine.u / engine.mm,
         enthalpy=engine.h / engine.mm,
@@ -186,4 +233,6 @@ def calculate_aga8(
         cv=engine.cv / engine.mm,
         isentropic_exponent=engine.kappa,
         speed_of_sound=engine.w,
+        viscosity=viscosity_cp,
+        joule_thomson_coefficient=jt_k_per_pa,
     )

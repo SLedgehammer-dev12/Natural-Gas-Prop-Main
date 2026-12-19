@@ -74,3 +74,23 @@ class TestAga8InvalidInputs:
         """Unknown method name falls through to AGA8-Detail."""
         res = calculate_aga8(simple_mixture, 288.15, 101325.0, "UNKNOWN-METHOD")
         assert res.compressibility_factor > 0
+
+
+class TestAga8WebMode:
+    def test_web_mode_skips_fd2_dup_and_lock(self, simple_mixture, monkeypatch):
+        """In NGPROP_WEB_MODE=1, os.dup2 must not be called on fd 2 and calculation succeeds."""
+        import os
+
+        real_dup2 = os.dup2
+        fd2_calls = []
+
+        def tracking_dup2(fd, fd2, *args, **kwargs):
+            if fd2 == 2:
+                fd2_calls.append((fd, fd2))
+            return real_dup2(fd, fd2, *args, **kwargs)
+
+        monkeypatch.setenv("NGPROP_WEB_MODE", "1")
+        monkeypatch.setattr(os, "dup2", tracking_dup2)
+        res = calculate_aga8(simple_mixture, 288.15, 101325.0, "GERG-2008")
+        assert 0.5 < res.compressibility_factor < 1.5
+        assert fd2_calls == []
