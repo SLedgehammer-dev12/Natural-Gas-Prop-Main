@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState } from "react";
-import { AlertTriangle, Flame, Moon, Sun } from "lucide-react";
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { AlertTriangle, Flame, Moon, Sun, SunMedium } from "lucide-react";
 import {
   MixtureInput,
   normalizeComponentList,
@@ -19,17 +19,29 @@ import {
   type UnitSystem,
 } from "./lib/api";
 
-type Theme = "light" | "dark";
+export type Theme = "light" | "dark" | "field";
+export type WorkspaceMode = "simple" | "engineer";
+
 const FORM_STORAGE_KEY = "ngprop_form_v1";
 
 function getInitialTheme(): Theme {
   try {
     const saved = localStorage.getItem("ngprop_theme");
-    if (saved === "dark" || saved === "light") return saved;
+    if (saved === "dark" || saved === "light" || saved === "field") return saved;
   } catch {
     // ignore storage errors
   }
   return "light";
+}
+
+function getInitialMode(): WorkspaceMode {
+  try {
+    const saved = localStorage.getItem("ngprop_mode");
+    if (saved === "simple" || saved === "engineer") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return "engineer";
 }
 
 function createInitialForm(catalog: CatalogResponse): MixtureFormState {
@@ -152,8 +164,15 @@ function LoadingSkeleton() {
   );
 }
 
+const THEME_OPTIONS: ReadonlyArray<{ key: Theme; label: string; Icon: typeof Sun }> = [
+  { key: "light", label: "Aydınlık", Icon: Sun },
+  { key: "dark", label: "Karanlık", Icon: Moon },
+  { key: "field", label: "Saha", Icon: SunMedium },
+];
+
 export default function App() {
   const [theme, setTheme] = useState<Theme>(getInitialTheme);
+  const [workspaceMode, setWorkspaceMode] = useState<WorkspaceMode>(getInitialMode);
   const [catalog, setCatalog] = useState<CatalogResponse | null>(null);
   const [form, setForm] = useState<MixtureFormState | null>(null);
   const [catalogError, setCatalogError] = useState<string | null>(null);
@@ -161,6 +180,10 @@ export default function App() {
   const [calculating, setCalculating] = useState(false);
   const [lastRequest, setLastRequest] = useState<CalculateRequest | null>(null);
   const [response, setResponse] = useState<CalculateResponse | null>(null);
+  const [pinnedScenario, setPinnedScenario] = useState<{
+    request: CalculateRequest;
+    response: CalculateResponse;
+  } | null>(null);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -170,6 +193,14 @@ export default function App() {
       // ignore storage errors
     }
   }, [theme]);
+
+  useEffect(() => {
+    try {
+      localStorage.setItem("ngprop_mode", workspaceMode);
+    } catch {
+      // ignore storage errors
+    }
+  }, [workspaceMode]);
 
   useEffect(() => {
     fetchCatalog()
@@ -198,7 +229,7 @@ export default function App() {
     return !formMatchesRequest(form, lastRequest);
   }, [form, lastRequest, response]);
 
-  const handleReset = () => {
+  const handleReset = useCallback(() => {
     if (!catalog) return;
     try {
       localStorage.removeItem(FORM_STORAGE_KEY);
@@ -207,7 +238,7 @@ export default function App() {
     }
     setForm(createInitialForm(catalog));
     setCalcError(null);
-  };
+  }, [catalog]);
 
   const handleCalculate = async (req: CalculateRequest) => {
     setCalculating(true);
@@ -225,14 +256,24 @@ export default function App() {
     }
   };
 
+  const handlePinScenario = useCallback(() => {
+    if (lastRequest && response) {
+      setPinnedScenario({ request: lastRequest, response });
+    }
+  }, [lastRequest, response]);
+
+  const handleClearPin = useCallback(() => {
+    setPinnedScenario(null);
+  }, []);
+
   return (
     <div className="min-h-screen bg-[var(--bg)] text-[var(--text)]">
       <a href="#main-content" className="skip-link">
         Ana içeriğe atla
       </a>
 
-      <header className="no-print sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/90 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 py-3 sm:px-6">
+      <header className="no-print sticky top-0 z-30 border-b border-[var(--border)] bg-[var(--surface)]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-3 px-4 py-2.5 sm:px-6">
           <div className="flex items-center gap-2.5">
             <div className="flex h-9 w-9 items-center justify-center rounded-lg bg-[var(--accent)] text-white">
               <Flame className="h-5 w-5" />
@@ -247,18 +288,70 @@ export default function App() {
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            {/* Workspace Mode Switch */}
+            <div
+              role="group"
+              aria-label="Çalışma modu"
+              className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] p-0.5 text-xs"
+            >
+              {(
+                [
+                  ["simple", "Sade"],
+                  ["engineer", "Mühendis"],
+                ] as const
+              ).map(([modeKey, label]) => {
+                const active = workspaceMode === modeKey;
+                return (
+                  <button
+                    key={modeKey}
+                    type="button"
+                    aria-pressed={active}
+                    onClick={() => setWorkspaceMode(modeKey)}
+                    className={`rounded-md px-2.5 py-1 font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--surface)] text-[var(--accent)] shadow-xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                  >
+                    {label}
+                  </button>
+                );
+              })}
+            </div>
+
+            {/* 3-Theme Switcher */}
+            <div
+              role="group"
+              aria-label="Görünüm teması"
+              className="inline-flex rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] p-0.5 text-xs"
+            >
+              {THEME_OPTIONS.map(({ key, label, Icon }) => {
+                const active = theme === key;
+                return (
+                  <button
+                    key={key}
+                    type="button"
+                    aria-pressed={active}
+                    aria-label={`${label} tema`}
+                    onClick={() => setTheme(key)}
+                    className={`inline-flex items-center gap-1 rounded-md px-2 py-1 font-medium transition-colors ${
+                      active
+                        ? "bg-[var(--surface)] text-[var(--accent)] shadow-xs"
+                        : "text-[var(--text-muted)] hover:text-[var(--text)]"
+                    }`}
+                    title={`${label} tema`}
+                  >
+                    <Icon className="h-3.5 w-3.5" />
+                    <span className="hidden sm:inline">{label}</span>
+                  </button>
+                );
+              })}
+            </div>
+
             <span className="min-w-14 text-center rounded-full border border-[var(--border)] bg-[var(--surface-soft)] px-2.5 py-1 text-xs font-medium text-[var(--text-muted)]">
               {catalog ? catalog.version : "—"}
             </span>
-            <button
-              type="button"
-              onClick={() => setTheme((t) => (t === "light" ? "dark" : "light"))}
-              aria-label={theme === "light" ? "Karanlık temaya geç" : "Aydınlık temaya geç"}
-              className="inline-flex h-9 w-9 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] text-[var(--text)] hover:border-[var(--accent)] transition-colors"
-            >
-              {theme === "light" ? <Moon className="h-4 w-4" /> : <Sun className="h-4 w-4" />}
-            </button>
           </div>
         </div>
       </header>
@@ -289,6 +382,7 @@ export default function App() {
                 form={form}
                 loading={calculating}
                 isStale={isResultStale}
+                workspaceMode={workspaceMode}
                 onChange={setForm}
                 onReset={handleReset}
                 onSubmit={handleCalculate}
@@ -320,13 +414,21 @@ export default function App() {
                 <div className="rounded-2xl border border-dashed border-[var(--border)] bg-[var(--surface)] p-10 text-center text-sm text-[var(--text-muted)]">
                   Gaz karışımını ve işletme koşullarını girip{" "}
                   <strong className="text-[var(--text)]">Hesapla</strong> düğmesine tıklayın
-                  (kısayol: <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-xs">Ctrl+Enter</kbd>).
+                  (kısayol:{" "}
+                  <kbd className="rounded border border-[var(--border)] px-1.5 py-0.5 text-xs">
+                    Ctrl+Enter
+                  </kbd>
+                  ).
                 </div>
               ) : (
                 <ResultsPanel
                   response={response}
                   lastRequest={lastRequest}
                   isStale={isResultStale}
+                  workspaceMode={workspaceMode}
+                  pinnedScenario={pinnedScenario}
+                  onPinScenario={handlePinScenario}
+                  onClearPin={handleClearPin}
                 />
               )}
             </div>

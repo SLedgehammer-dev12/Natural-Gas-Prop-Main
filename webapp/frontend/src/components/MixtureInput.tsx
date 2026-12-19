@@ -1,14 +1,17 @@
-import { useId, useRef, useState } from "react";
+import { useId, useMemo, useRef, useState } from "react";
 import {
   Calculator,
+  ClipboardPaste,
   FolderOpen,
   Plus,
   RotateCcw,
   Save,
   Scale,
+  Search,
   Sparkles,
   Trash2,
 } from "lucide-react";
+import type { WorkspaceMode } from "../App";
 import type {
   CalculateRequest,
   CatalogResponse,
@@ -17,6 +20,15 @@ import type {
   StandardConditionKey,
   UnitSystem,
 } from "../lib/api";
+import {
+  convertPressure,
+  convertTemperature,
+  EOS_GUIDE,
+  formatGasOption,
+  formatGasShort,
+  parseGcText,
+  searchGases,
+} from "../lib/gasMeta";
 
 export interface ComponentRow {
   name: string;
@@ -165,6 +177,7 @@ interface MixtureInputProps {
   form: MixtureFormState;
   loading: boolean;
   isStale: boolean;
+  workspaceMode: WorkspaceMode;
   onChange: (next: MixtureFormState) => void;
   onReset: () => void;
   onSubmit: (req: CalculateRequest) => void;
@@ -175,6 +188,7 @@ export function MixtureInput({
   form,
   loading,
   isStale,
+  workspaceMode,
   onChange,
   onReset,
   onSubmit,
@@ -182,6 +196,12 @@ export function MixtureInput({
   const uid = useId();
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const [ioError, setIoError] = useState<string | null>(null);
+  const [autoConvertUnits, setAutoConvertUnits] = useState(true);
+  const [gasQuery, setGasQuery] = useState("");
+  const [showGcPaste, setShowGcPaste] = useState(false);
+  const [gcText, setGcText] = useState("");
+  const [gcWarning, setGcWarning] = useState<string | null>(null);
+
   const parsedFractions = form.components.map((c) => parseFraction(c.fractionText));
   const totalFraction = parsedFractions.reduce(
     (sum, val) => sum + (Number.isFinite(val) ? val : 0),
@@ -208,7 +228,13 @@ export function MixtureInput({
 
   const selectedNames = new Set(form.components.map((c) => c.name));
 
-  // Balance target: Methane if present, else the largest component
+  const quickGasMatches = useMemo(() => {
+    if (!gasQuery.trim()) return [];
+    return searchGases(gasQuery, catalog.gases)
+      .filter((g) => !selectedNames.has(g))
+      .slice(0, 6);
+  }, [gasQuery, catalog.gases, selectedNames]);
+
   const balanceIdx = (() => {
     const ch4Idx = form.components.findIndex((c) => c.name === "Methane");
     if (ch4Idx !== -1) return ch4Idx;
@@ -237,14 +263,20 @@ export function MixtureInput({
     onChange({ ...form, components: next });
   };
 
+  const addSpecificGas = (gasName: string) => {
+    if (form.components.length >= 20 || selectedNames.has(gasName)) return;
+    onChange({
+      ...form,
+      components: [...form.components, { name: gasName, fractionText: "0" }],
+    });
+    setGasQuery("");
+  };
+
   const addComponent = () => {
     if (form.components.length >= 20) return;
     const candidate = catalog.gases.find((g) => !selectedNames.has(g));
     if (!candidate) return;
-    onChange({
-      ...form,
-      components: [...form.components, { name: candidate, fractionText: "0" }],
-    });
+    addSpecificGas(candidate);
   };
 
   const removeComponent = (index: number) => {
@@ -279,25 +311,61 @@ export function MixtureInput({
     }
   };
 
-  const submitForm = () => {
-    if (loading || !hasValidInputs || !isSumValid) return;
-    onSubmit({
-      components: form.components.map((c, idx) => ({
-        name: c.name,
-        fraction: parsedFractions[idx],
-      })),
-      fraction_type: form.fractionType,
-      normalize: false,
-      temperature: tempVal,
-      temperature_unit: form.temperatureUnit,
-      pressure: pressVal,
-      pressure_unit: form.pressureUnit,
-      volume: volVal,
-      volume_unit: form.volumeUnit,
-      backend: form.backend,
-      standard_condition: form.standardCondition,
-      unit_system: form.unitSystem,
-    });
+  const handleTemperatureUnitChange = (nextUnit: string) => {
+    let nextTemp = form.temperature;
+    if (autoConvertUnits && form.temperature.trim() !== "") {
+      const parsed = Number(form.temperature);
+      if (Number.isFinite(parsed)) {
+        nextTemp = Number(
+          convertTemperature(parsed, form.temperatureUnit, nextUnit).toFixed(2)
+        ).toString();
+      }
+    }
+    onChange({ ...form, temperature: nextTemp, temperatureUnit: nextUnit });
+  };
+
+  const handlePressureUnitChange = (nextUnit: string) => {
+    let nextPress = form.pressure;
+    if (autoConvertUnits && form.pressure.trim() !== "") {
+      const parsed = Number(form.pressure);
+      if (Number.isFinite(parsed)) {
+        nextPress = Number(
+          convertPressure(parsed, form.pressureUnit, nextUnit).toFixed(3)
+        ).toString();
+      }
+    }
+    onChange({ ...form, pressure: nextPress, pressureUnit: nextUnit });
+  };
+
+  const stepTemperature = (dt: number) => {
+    const curr = Number(form.temperature);
+    const next = (Number.isFinite(curr) ? curr : 15) + dt;
+    onChange({ ...form, temperature: Number(next.toFixed(2)).toString() });
+  };
+
+  const stepPressure = (dp: number) => {
+    const curr = Number(form.pressure);
+    const next = (Number.isFinite(curr) ? curr : 50) + dp;
+    onChange({ ...form, pressure: Number(next.toFixed(3)).toString() });
+  };
+
+  const handleApplyGcPaste = () => {
+    setGcWarning(null);
+    const { components, unrecognized } = parseGcText(gcText, catalog.gases);
+    if (components.length === 0) {
+      setGcWarning("Tanınabilir bileşen bulunamadı (örn. CH4 91.5).");
+      return;
+    }
+    onChange({ ...form, components: toComponentRows(components) });
+    if (unrecognized.length > 0) {
+      setGcWarning(
+        `Tanınmayan satırlar atlandı: ${unrecognized.slice(0, 3).join(", ")}${
+          unrecognized.length > 3 ? "..." : ""
+        }`
+      );
+    } else {
+      setShowGcPaste(false);
+    }
   };
 
   const handleExportNgp = () => {
@@ -385,9 +453,7 @@ export function MixtureInput({
             ? raw.pressure_unit
             : form.pressureUnit,
         volume:
-          raw.volume !== undefined && raw.volume !== null
-            ? String(raw.volume)
-            : "",
+          raw.volume !== undefined && raw.volume !== null ? String(raw.volume) : "",
         volumeUnit:
           typeof raw.volume_unit === "string" &&
           catalog.volume_units.includes(raw.volume_unit)
@@ -403,13 +469,36 @@ export function MixtureInput({
             ? (raw.standard_condition as StandardConditionKey)
             : form.standardCondition,
         unitSystem:
-          raw.unit_system === "Imperial" || raw.unit_system === "Mixed" || raw.unit_system === "SI"
+          raw.unit_system === "Imperial" ||
+          raw.unit_system === "Mixed" ||
+          raw.unit_system === "SI"
             ? raw.unit_system
             : form.unitSystem,
       });
     } catch (err: unknown) {
       setIoError(err instanceof Error ? err.message : "Dosya okunamadı.");
     }
+  };
+
+  const submitForm = () => {
+    if (loading || !hasValidInputs || !isSumValid) return;
+    onSubmit({
+      components: form.components.map((c, idx) => ({
+        name: c.name,
+        fraction: parsedFractions[idx],
+      })),
+      fraction_type: form.fractionType,
+      normalize: false,
+      temperature: tempVal,
+      temperature_unit: form.temperatureUnit,
+      pressure: pressVal,
+      pressure_unit: form.pressureUnit,
+      volume: volVal,
+      volume_unit: form.volumeUnit,
+      backend: form.backend,
+      standard_condition: form.standardCondition,
+      unit_system: form.unitSystem,
+    });
   };
 
   const handleSubmit = (e: React.FormEvent) => {
@@ -441,6 +530,16 @@ export function MixtureInput({
           Karışım &amp; İşletme Koşulları
         </h2>
         <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            aria-expanded={showGcPaste}
+            onClick={() => setShowGcPaste((v) => !v)}
+            className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-soft)] px-2 py-1 text-xs font-medium text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)] transition-colors"
+            title="GC veya Excel metninden karışım yapıştır"
+          >
+            <ClipboardPaste className="h-3 w-3" />
+            GC Yapıştır
+          </button>
           <input
             ref={fileInputRef}
             type="file"
@@ -496,6 +595,47 @@ export function MixtureInput({
         </div>
       )}
 
+      {/* #1 Expandable GC / Excel Paste Drawer */}
+      {showGcPaste && (
+        <div className="rounded-xl border border-[var(--border)] bg-[var(--surface-soft)] p-3 space-y-2">
+          <div className="flex items-center justify-between text-xs">
+            <label htmlFor={`${uid}-gc-paste`} className="font-semibold text-[var(--text)]">
+              GC / Excel Metni Yapıştır
+            </label>
+            <span className="text-[var(--text-muted)]">Örn: CH4 91.5 / iC4 1,2</span>
+          </div>
+          <textarea
+            id={`${uid}-gc-paste`}
+            rows={4}
+            value={gcText}
+            onChange={(e) => setGcText(e.target.value)}
+            placeholder={"CH4\t91.5\nC2H6\t4.5\nC3H8\t1.5\nN2\t1.5\nCO2\t1.0"}
+            className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface)] p-2 font-mono text-xs text-[var(--text)]"
+          />
+          {gcWarning && (
+            <p className="text-xs" style={{ color: "var(--warn-text)" }}>
+              {gcWarning}
+            </p>
+          )}
+          <div className="flex justify-end gap-2">
+            <button
+              type="button"
+              onClick={() => setShowGcPaste(false)}
+              className="rounded-md border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1 text-xs text-[var(--text-muted)]"
+            >
+              Kapat
+            </button>
+            <button
+              type="button"
+              onClick={handleApplyGcPaste}
+              className="rounded-md bg-[var(--accent)] px-3 py-1 text-xs font-semibold text-white"
+            >
+              Karışıma Aktar
+            </button>
+          </div>
+        </div>
+      )}
+
       {/* Presets */}
       <div className="flex flex-wrap gap-1.5" role="group" aria-label="Hazır gaz karışımları">
         {PRESETS.map((preset) => {
@@ -529,7 +669,7 @@ export function MixtureInput({
 
       {/* Model & Units */}
       <div className="grid grid-cols-2 gap-2.5">
-        <div>
+        <div className="col-span-2 sm:col-span-1">
           <label
             htmlFor={`${uid}-backend`}
             className="block text-xs font-medium text-[var(--text-muted)] mb-1"
@@ -548,9 +688,12 @@ export function MixtureInput({
               </option>
             ))}
           </select>
+          {EOS_GUIDE[form.backend] && (
+            <p className="mt-1 text-xs text-[var(--text-muted)]">{EOS_GUIDE[form.backend]}</p>
+          )}
         </div>
 
-        <div>
+        <div className="col-span-2 sm:col-span-1">
           <label
             htmlFor={`${uid}-standard`}
             className="block text-xs font-medium text-[var(--text-muted)] mb-1"
@@ -637,106 +780,145 @@ export function MixtureInput({
         </div>
       </div>
 
-      {/* Operating Conditions */}
-      <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
-        <div>
-          <label
-            htmlFor={`${uid}-temp`}
-            className="block text-xs font-medium text-[var(--text-muted)] mb-1"
-          >
-            Sıcaklık
-          </label>
-          <div className="flex">
+      {/* Operating Conditions + #6 Smart Unit Conversion + #5 Steppers */}
+      <div className="space-y-2">
+        <div className="flex items-center justify-between text-xs">
+          <span className="font-medium text-[var(--text-muted)]">İşletme Koşulları</span>
+          <label className="inline-flex items-center gap-1.5 cursor-pointer text-[var(--text-muted)]">
             <input
-              id={`${uid}-temp`}
-              type="number"
-              step="any"
-              value={form.temperature}
-              onChange={(e) => onChange({ ...form, temperature: e.target.value })}
-              className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+              type="checkbox"
+              checked={autoConvertUnits}
+              onChange={(e) => setAutoConvertUnits(e.target.checked)}
+              className="accent-[var(--accent)]"
             />
-            <select
-              aria-label="Sıcaklık birimi"
-              value={form.temperatureUnit}
-              onChange={(e) =>
-                onChange({ ...form, temperatureUnit: e.target.value })
-              }
-              className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
-            >
-              {catalog.temperature_units.map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
-          </div>
+            Birim değişince değeri çevir
+          </label>
         </div>
 
-        <div>
-          <label
-            htmlFor={`${uid}-press`}
-            className="block text-xs font-medium text-[var(--text-muted)] mb-1"
-          >
-            Basınç
-          </label>
-          <div className="flex">
-            <input
-              id={`${uid}-press`}
-              type="number"
-              step="any"
-              value={form.pressure}
-              onChange={(e) => onChange({ ...form, pressure: e.target.value })}
-              className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
-            />
-            <select
-              aria-label="Basınç birimi"
-              value={form.pressureUnit}
-              onChange={(e) =>
-                onChange({ ...form, pressureUnit: e.target.value })
-              }
-              className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
+        <div className="grid grid-cols-2 sm:grid-cols-3 gap-2.5">
+          <div>
+            <label
+              htmlFor={`${uid}-temp`}
+              className="block text-xs font-medium text-[var(--text-muted)] mb-1"
             >
-              {catalog.pressure_units.map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
+              Sıcaklık
+            </label>
+            <div className="flex">
+              <input
+                id={`${uid}-temp`}
+                type="number"
+                step="any"
+                value={form.temperature}
+                onChange={(e) => onChange({ ...form, temperature: e.target.value })}
+                className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+              />
+              <select
+                aria-label="Sıcaklık birimi"
+                value={form.temperatureUnit}
+                onChange={(e) => handleTemperatureUnitChange(e.target.value)}
+                className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
+              >
+                {catalog.temperature_units.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {workspaceMode === "engineer" && (
+              <div className="mt-1 flex gap-1">
+                {[-10, -5, 5, 10].map((dt) => (
+                  <button
+                    key={dt}
+                    type="button"
+                    onClick={() => stepTemperature(dt)}
+                    className="flex-1 rounded border border-[var(--border)] bg-[var(--surface-soft)] py-0.5 font-mono text-xs text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]"
+                  >
+                    {dt > 0 ? `+${dt}` : dt}
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
-        </div>
 
-        <div className="col-span-2 sm:col-span-1">
-          <label
-            htmlFor={`${uid}-vol`}
-            className="block text-xs font-medium text-[var(--text-muted)] mb-1"
-          >
-            Hacim (Opsiyonel)
-          </label>
-          <div className="flex">
-            <input
-              id={`${uid}-vol`}
-              type="number"
-              step="any"
-              min="0"
-              placeholder="—"
-              value={form.volume}
-              onChange={(e) => onChange({ ...form, volume: e.target.value })}
-              className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
-            />
-            <select
-              aria-label="Hacim birimi"
-              value={form.volumeUnit}
-              onChange={(e) =>
-                onChange({ ...form, volumeUnit: e.target.value })
-              }
-              className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
+          <div>
+            <label
+              htmlFor={`${uid}-press`}
+              className="block text-xs font-medium text-[var(--text-muted)] mb-1"
             >
-              {catalog.volume_units.map((u) => (
-                <option key={u} value={u}>
-                  {u}
-                </option>
-              ))}
-            </select>
+              Basınç
+            </label>
+            <div className="flex">
+              <input
+                id={`${uid}-press`}
+                type="number"
+                step="any"
+                value={form.pressure}
+                onChange={(e) => onChange({ ...form, pressure: e.target.value })}
+                className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+              />
+              <select
+                aria-label="Basınç birimi"
+                value={form.pressureUnit}
+                onChange={(e) => handlePressureUnitChange(e.target.value)}
+                className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
+              >
+                {catalog.pressure_units.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
+            {workspaceMode === "engineer" && (
+              <div className="mt-1 flex gap-1">
+                {[-10, -5, 5, 10].map((dp) => (
+                  <button
+                    key={dp}
+                    type="button"
+                    onClick={() => stepPressure(dp)}
+                    className="flex-1 rounded border border-[var(--border)] bg-[var(--surface-soft)] py-0.5 font-mono text-xs text-[var(--text-muted)] hover:border-[var(--accent)] hover:text-[var(--text)]"
+                  >
+                    {dp > 0 ? `+${dp}` : dp}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+
+          <div className="col-span-2 sm:col-span-1">
+            <label
+              htmlFor={`${uid}-vol`}
+              className="block text-xs font-medium text-[var(--text-muted)] mb-1"
+            >
+              Hacim (Opsiyonel)
+            </label>
+            <div className="flex">
+              <input
+                id={`${uid}-vol`}
+                type="number"
+                step="any"
+                min="0"
+                placeholder="—"
+                value={form.volume}
+                onChange={(e) => onChange({ ...form, volume: e.target.value })}
+                className="numeric w-full rounded-l-lg border border-r-0 border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-sm text-[var(--text)]"
+              />
+              <select
+                aria-label="Hacim birimi"
+                value={form.volumeUnit}
+                onChange={(e) =>
+                  onChange({ ...form, volumeUnit: e.target.value })
+                }
+                className="rounded-r-lg border border-[var(--border)] bg-[var(--surface-soft)] px-1.5 py-1.5 text-xs font-medium text-[var(--text)]"
+              >
+                {catalog.volume_units.map((u) => (
+                  <option key={u} value={u}>
+                    {u}
+                  </option>
+                ))}
+              </select>
+            </div>
           </div>
         </div>
       </div>
@@ -770,6 +952,37 @@ export function MixtureInput({
             <Plus className="h-3.5 w-3.5" />
             Bileşen Ekle
           </button>
+        </div>
+
+        {/* #4 Quick Search Gas Picker */}
+        <div className="space-y-1.5">
+          <div className="relative">
+            <Search className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--text-muted)]" />
+            <input
+              type="search"
+              aria-label="Hızlı gaz ara ve ekle"
+              placeholder="Hızlı gaz ekle (H2S, iC4, Azot, Propan...)"
+              value={gasQuery}
+              onChange={(e) => setGasQuery(e.target.value)}
+              disabled={form.components.length >= 20}
+              className="w-full rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] pl-8 pr-3 py-1.5 text-xs text-[var(--text)] placeholder:text-[var(--text-muted)]"
+            />
+          </div>
+          {quickGasMatches.length > 0 && (
+            <div className="flex flex-wrap gap-1.5">
+              {quickGasMatches.map((gas) => (
+                <button
+                  key={gas}
+                  type="button"
+                  onClick={() => addSpecificGas(gas)}
+                  className="inline-flex items-center gap-1 rounded-md border border-[var(--border)] bg-[var(--surface-soft)] px-2 py-1 text-xs font-medium text-[var(--text)] hover:border-[var(--accent)]"
+                >
+                  <Plus className="h-3 w-3 text-[var(--accent)]" />
+                  {formatGasShort(gas)}
+                </button>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Visual Composition Bar */}
@@ -818,7 +1031,7 @@ export function MixtureInput({
                     value={gas}
                     disabled={gas !== comp.name && selectedNames.has(gas)}
                   >
-                    {gas}
+                    {formatGasOption(gas)}
                   </option>
                 ))}
               </select>
@@ -905,7 +1118,7 @@ export function MixtureInput({
               ? "Yeniden Hesapla"
               : "Hesapla"}
         </span>
-        <kbd className="hidden sm:inline-block rounded bg-white/20 px-1.5 py-0.5 text-[10px] font-medium">
+        <kbd className="hidden sm:inline-block rounded bg-white/20 px-1.5 py-0.5 text-xs font-medium">
           Ctrl+↵
         </kbd>
       </button>

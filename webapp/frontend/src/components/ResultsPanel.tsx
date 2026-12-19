@@ -6,8 +6,11 @@ import {
   Download,
   FileSpreadsheet,
   FileText,
+  Pin,
+  PinOff,
   Search,
 } from "lucide-react";
+import type { WorkspaceMode } from "../App";
 import {
   exportReport,
   type CalculateRequest,
@@ -26,10 +29,19 @@ const SweepTab = lazy(() =>
   import("./SweepTab").then((m) => ({ default: m.SweepTab }))
 );
 
+interface PinnedScenario {
+  request: CalculateRequest;
+  response: CalculateResponse;
+}
+
 interface ResultsPanelProps {
   response: CalculateResponse;
   lastRequest: CalculateRequest;
   isStale: boolean;
+  workspaceMode: WorkspaceMode;
+  pinnedScenario: PinnedScenario | null;
+  onPinScenario: () => void;
+  onClearPin: () => void;
 }
 
 type ResultTab = "properties" | "envelope" | "zfactor" | "sweep";
@@ -70,7 +82,39 @@ function findDisplayMetric(
   return { value: fallbackVal, unit: fallbackUnit };
 }
 
-function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps) {
+function computeDeltaText(
+  current: number | null | undefined,
+  baseline: number | null | undefined
+): { text: string; tone: "ok" | "warn" | "neutral" } | null {
+  if (
+    current === null ||
+    current === undefined ||
+    baseline === null ||
+    baseline === undefined ||
+    !Number.isFinite(current) ||
+    !Number.isFinite(baseline) ||
+    Math.abs(baseline) < 1e-12
+  ) {
+    return null;
+  }
+  const pct = ((current - baseline) / Math.abs(baseline)) * 100;
+  if (Math.abs(pct) < 0.005) return { text: "0.00%", tone: "neutral" };
+  const sign = pct > 0 ? "+" : "";
+  return {
+    text: `${sign}${pct.toFixed(2)}%`,
+    tone: Math.abs(pct) >= 5 ? "warn" : "ok",
+  };
+}
+
+function ResultsPanelInner({
+  response,
+  lastRequest,
+  isStale,
+  workspaceMode,
+  pinnedScenario,
+  onPinScenario,
+  onClearPin,
+}: ResultsPanelProps) {
   const uid = useId();
   const [activeTab, setActiveTab] = useState<ResultTab>("properties");
   const [filterText, setFilterText] = useState("");
@@ -119,7 +163,77 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
     }
   };
 
+  // #2 Phase & Hydrate Decision Strip
+  const decisionStrip = useMemo(() => {
+    const tOp = result.actual.temperature;
+    const pOp = result.actual.pressure;
+    const env = result.phase_envelope;
+
+    let phaseLabel = "Tek Faz Gaz";
+    let phaseTone: "ok" | "warn" = "ok";
+    if (
+      tOp !== null &&
+      pOp !== null &&
+      env?.critical_t !== null &&
+      env?.critical_t !== undefined &&
+      env?.critical_p !== null &&
+      env?.critical_p !== undefined &&
+      pOp > env.critical_p &&
+      tOp > env.critical_t
+    ) {
+      phaseLabel = "Yoğun Faz / Süperkritik";
+    } else if (
+      tOp !== null &&
+      pOp !== null &&
+      env?.cricondentherm_t !== null &&
+      env?.cricondentherm_t !== undefined &&
+      env?.cricondenbar_p !== null &&
+      env?.cricondenbar_p !== undefined &&
+      tOp <= env.cricondentherm_t &&
+      pOp <= env.cricondenbar_p
+    ) {
+      phaseLabel = "Çiy Noktası / İki Faz Riski";
+      phaseTone = "warn";
+    }
+
+    let hydLabel = "Veri Yok";
+    let hydTone: "ok" | "warn" | "danger" = "ok";
+    if (
+      result.hydrate &&
+      result.hydrate.operating_temperature !== null &&
+      result.hydrate.t_hydrate_average !== null
+    ) {
+      const marginK =
+        result.hydrate.operating_temperature - result.hydrate.t_hydrate_average;
+      const marginDisp =
+        lastRequest.unit_system === "Imperial" ? marginK * (9 / 5) : marginK;
+      const unitSym = lastRequest.unit_system === "Imperial" ? "°F" : "°C";
+      if (marginK < 0) {
+        hydLabel = `RİSK (${marginDisp.toFixed(1)} ${unitSym})`;
+        hydTone = "danger";
+      } else if (marginK < 3) {
+        hydLabel = `Sınırda (+${marginDisp.toFixed(1)} ${unitSym})`;
+        hydTone = "warn";
+      } else {
+        hydLabel = `Güvenli (+${marginDisp.toFixed(1)} ${unitSym})`;
+        hydTone = "ok";
+      }
+    }
+
+    const modelLabel = result.backend_fallback_info
+      ? `${backend_used} (Fallback)`
+      : `${backend_used} (Doğrudan)`;
+    const modelTone: "ok" | "warn" = result.backend_fallback_info ? "warn" : "ok";
+
+    return [
+      { title: "Faz Durumu", value: phaseLabel, tone: phaseTone },
+      { title: "Hidrat Marjı", value: hydLabel, tone: hydTone },
+      { title: "EOS Durumu", value: modelLabel, tone: modelTone },
+    ];
+  }, [result, backend_used, lastRequest.unit_system]);
+
   const kpis = useMemo(() => {
+    const base = pinnedScenario?.response.result;
     const z = findDisplayMetric(
       display_rows,
       "Sıkıştırılabilirlik Faktörü (Z)",
@@ -160,14 +274,54 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
       "hava=1"
     );
     return [
-      { label: "Z-Faktörü", ...z },
-      { label: "Yoğunluk", ...rho },
-      { label: "Molar Kütle", ...mw },
-      { label: "Üst Isıl Değer (HHV)", ...hhv },
-      { label: "Wobbe İndeksi", ...wobbe },
-      { label: "Özgül Ağırlık (SG)", ...sg },
+      {
+        label: "Z-Faktörü",
+        ...z,
+        delta: base
+          ? computeDeltaText(
+              result.actual.compressibility_factor,
+              base.actual.compressibility_factor
+            )
+          : null,
+      },
+      {
+        label: "Yoğunluk",
+        ...rho,
+        delta: base ? computeDeltaText(result.actual.density, base.actual.density) : null,
+      },
+      {
+        label: "Molar Kütle",
+        ...mw,
+        delta: base
+          ? computeDeltaText(result.actual.molar_mass, base.actual.molar_mass)
+          : null,
+      },
+      {
+        label: "Üst Isıl Değer (HHV)",
+        ...hhv,
+        delta: base
+          ? computeDeltaText(result.heating?.hhv_volume, base.heating?.hhv_volume)
+          : null,
+      },
+      {
+        label: "Wobbe İndeksi",
+        ...wobbe,
+        delta: base
+          ? computeDeltaText(result.heating?.wobbe_index, base.heating?.wobbe_index)
+          : null,
+      },
+      {
+        label: "Özgül Ağırlık (SG)",
+        ...sg,
+        delta: base
+          ? computeDeltaText(
+              result.standard.specific_gravity,
+              base.standard.specific_gravity
+            )
+          : null,
+      },
     ];
-  }, [display_rows, result]);
+  }, [display_rows, result, pinnedScenario]);
 
   const filteredRows = useMemo(() => {
     const query = filterText.trim().toLocaleLowerCase("tr-TR");
@@ -193,9 +347,19 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
     document.getElementById(`${uid}-tab-${targetTab.key}`)?.focus();
   };
 
+  const toneStyle = (tone: "ok" | "warn" | "danger") => {
+    if (tone === "danger") {
+      return { backgroundColor: "var(--danger-bg)", color: "var(--danger-text)" };
+    }
+    if (tone === "warn") {
+      return { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)" };
+    }
+    return { backgroundColor: "var(--ok-bg)", color: "var(--ok-text)" };
+  };
+
   return (
     <div className="rounded-2xl border border-[var(--border)] bg-[var(--surface)] p-5 shadow-xs space-y-4">
-      {/* Header + Export buttons */}
+      {/* Header + Scenario Pin + Export buttons */}
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex items-center gap-2.5">
           <h2 className="text-base font-semibold text-[var(--text)]">
@@ -210,13 +374,40 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
         </div>
 
         <div className="no-print flex flex-wrap items-center gap-1.5">
+          {workspaceMode === "engineer" && (
+            <>
+              <button
+                type="button"
+                onClick={onPinScenario}
+                className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors"
+                title="Bu sonucu Senaryo A olarak sabitle ve sonraki hesapla kıyasla"
+              >
+                <Pin className="h-3.5 w-3.5 text-[var(--accent)]" />
+                {pinnedScenario ? "A Güncelle" : "Sabitle (A)"}
+              </button>
+              {pinnedScenario && (
+                <button
+                  type="button"
+                  onClick={onClearPin}
+                  className="inline-flex items-center gap-1 rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] px-2 py-1.5 text-xs font-medium text-[var(--text-muted)] hover:text-[var(--text)]"
+                  title="Referans A kıyaslamasını kaldır"
+                >
+                  <PinOff className="h-3.5 w-3.5" />
+                </button>
+              )}
+            </>
+          )}
           <button
             type="button"
             onClick={handleCopySummary}
             className="inline-flex items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--surface)] px-2.5 py-1.5 text-xs font-medium text-[var(--text)] hover:border-[var(--accent)] transition-colors"
             title="Sonuç tablosunu Excel/e-posta için panoya kopyala"
           >
-            {copied ? <Check className="h-3.5 w-3.5 text-emerald-500" /> : <Copy className="h-3.5 w-3.5" />}
+            {copied ? (
+              <Check className="h-3.5 w-3.5 text-emerald-500" />
+            ) : (
+              <Copy className="h-3.5 w-3.5" />
+            )}
             {copied ? "Kopyalandı" : "Kopyala"}
           </button>
           {(
@@ -240,6 +431,42 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
         </div>
       </div>
 
+      {/* #2 Decision Strip */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        {decisionStrip.map((tile) => (
+          <div
+            key={tile.title}
+            className="rounded-lg border border-[var(--border)] px-3 py-2 flex items-center justify-between gap-2"
+            style={toneStyle(tile.tone)}
+          >
+            <span className="text-xs font-medium opacity-85">{tile.title}</span>
+            <span className="numeric text-xs font-bold">{tile.value}</span>
+          </div>
+        ))}
+      </div>
+
+      {/* #3 Scenario A Reference Banner */}
+      {workspaceMode === "engineer" && pinnedScenario && (
+        <div
+          className="flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2 text-xs"
+          style={{
+            backgroundColor: "var(--accent-soft)",
+            borderColor: "var(--accent)",
+            color: "var(--text)",
+          }}
+        >
+          <span>
+            <strong>Referans A:</strong> {pinnedScenario.request.temperature}{" "}
+            {pinnedScenario.request.temperature_unit},{" "}
+            {pinnedScenario.request.pressure} {pinnedScenario.request.pressure_unit} ·{" "}
+            {pinnedScenario.response.backend_used}
+          </span>
+          <span className="text-[var(--text-muted)]">
+            KPI kartlarındaki % farklar Senaryo A&apos;ya göredir
+          </span>
+        </div>
+      )}
+
       {isStale && (
         <div
           role="status"
@@ -251,7 +478,9 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
           }}
         >
           <AlertTriangle className="h-4 w-4 shrink-0" />
-          <span>Girdiler değişti — güncel sonuçlar için <strong>Yeniden Hesapla</strong>&apos;ya basın.</span>
+          <span>
+            Girdiler değişti — güncel sonuçlar için <strong>Yeniden Hesapla</strong>&apos;ya basın.
+          </span>
         </div>
       )}
 
@@ -307,8 +536,22 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
             key={kpi.label}
             className="rounded-lg border border-[var(--border)] bg-[var(--surface-soft)] p-3"
           >
-            <div className="text-[11px] font-medium text-[var(--text-muted)]">
-              {kpi.label}
+            <div className="flex items-center justify-between gap-1">
+              <span className="text-xs font-medium text-[var(--text-muted)]">
+                {kpi.label}
+              </span>
+              {workspaceMode === "engineer" && kpi.delta && (
+                <span
+                  className="numeric rounded px-1.5 py-0.5 font-mono text-xs font-bold"
+                  style={
+                    kpi.delta.tone === "warn"
+                      ? { backgroundColor: "var(--warn-bg)", color: "var(--warn-text)" }
+                      : { backgroundColor: "var(--accent-soft)", color: "var(--accent)" }
+                  }
+                >
+                  {kpi.delta.text}
+                </span>
+              )}
             </div>
             <div className="mt-1 flex items-baseline gap-1.5">
               <span className="numeric font-mono text-lg font-bold text-[var(--text)]">
@@ -388,7 +631,7 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
                       <tr key={`${row.label}-${idx}`} className="bg-[var(--surface-soft)]">
                         <td
                           colSpan={3}
-                          className="py-1.5 px-2 text-[11px] font-bold tracking-wider uppercase text-[var(--accent)]"
+                          className="py-1.5 px-2 text-xs font-bold tracking-wider uppercase text-[var(--accent)]"
                         >
                           {row.label.slice(2, -2)}
                         </td>
@@ -433,30 +676,42 @@ function ResultsPanelInner({ response, lastRequest, isStale }: ResultsPanelProps
                 <div>
                   Hammerschmidt:{" "}
                   <strong className="text-[var(--text)]">
-                    {formatHydrateTemp(result.hydrate.t_hydrate_hammerschmidt, lastRequest.unit_system)}
+                    {formatHydrateTemp(
+                      result.hydrate.t_hydrate_hammerschmidt,
+                      lastRequest.unit_system
+                    )}
                   </strong>
                 </div>
                 <div>
                   Motiee:{" "}
                   <strong className="text-[var(--text)]">
-                    {formatHydrateTemp(result.hydrate.t_hydrate_motiee, lastRequest.unit_system)}
+                    {formatHydrateTemp(
+                      result.hydrate.t_hydrate_motiee,
+                      lastRequest.unit_system
+                    )}
                   </strong>
                 </div>
                 <div>
                   Towler-Mokhatab:{" "}
                   <strong className="text-[var(--text)]">
-                    {formatHydrateTemp(result.hydrate.t_hydrate_towler_mokhatab, lastRequest.unit_system)}
+                    {formatHydrateTemp(
+                      result.hydrate.t_hydrate_towler_mokhatab,
+                      lastRequest.unit_system
+                    )}
                   </strong>
                 </div>
                 <div>
                   Ortalama:{" "}
                   <strong className="text-[var(--text)]">
-                    {formatHydrateTemp(result.hydrate.t_hydrate_average, lastRequest.unit_system)}
+                    {formatHydrateTemp(
+                      result.hydrate.t_hydrate_average,
+                      lastRequest.unit_system
+                    )}
                   </strong>
                 </div>
               </div>
               {result.hydrate.model_validity_warnings.length > 0 && (
-                <p className="text-[11px]" style={{ color: "var(--warn-text)" }}>
+                <p className="text-xs" style={{ color: "var(--warn-text)" }}>
                   {result.hydrate.model_validity_warnings.join(" | ")}
                 </p>
               )}
